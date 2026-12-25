@@ -1,28 +1,31 @@
 'use client';
 
 import React from 'react';
-import { Player } from '@typefest/shared';
+import { GameMode, Player, rankPlayers } from '@typefest/shared';
 import { Avatar } from './Avatar';
 import { Crown, Flame, Heart } from 'lucide-react';
 
 interface PlayerRosterProps {
   players: Record<string, Player>;
+  mode: GameMode;
   currentTurnPlayerId?: string;
   myPlayerId?: string;
 }
 
 export const PlayerRoster: React.FC<PlayerRosterProps> = ({
   players,
+  mode,
   currentTurnPlayerId,
   myPlayerId
 }) => {
-  const sortedPlayers = Object.values(players).sort((a, b) => b.score - a.score);
+  const livesOnly = mode === 'bomb-pass';
+  const sortedPlayers = rankPlayers(Object.values(players), mode);
 
   return (
     <div className="flex flex-col gap-2 w-full max-w-xs select-none">
       <div className="flex items-center justify-between px-2 text-[11px] font-mono font-black uppercase text-slate-400 tracking-wider">
         <span>ARENA COMBATANTS ({sortedPlayers.length})</span>
-        <span>SCORE</span>
+        <span>{livesOnly ? 'LIVES' : 'SCORE'}</span>
       </div>
 
       <div className="flex flex-col gap-2 overflow-y-auto max-h-[460px] pr-1">
@@ -92,7 +95,7 @@ export const PlayerRoster: React.FC<PlayerRosterProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2 mt-0.5 text-[10px] font-mono text-slate-400">
-                    {player.lives !== undefined && (
+                    {player.lives !== undefined && !livesOnly && (
                       <div className="flex items-center text-rose-400 gap-0.5">
                         {player.lives > 0 ? (
                           [...Array(player.lives)].map((_, i) => (
@@ -104,7 +107,7 @@ export const PlayerRoster: React.FC<PlayerRosterProps> = ({
                       </div>
                     )}
 
-                    {player.streak >= 2 && (
+                    {player.streak >= 2 && !livesOnly && (
                       <div className="flex items-center text-amber-400 font-bold">
                         <Flame className="w-3 h-3 fill-current" />
                         <span>{player.streak}</span>
@@ -129,9 +132,22 @@ export const PlayerRoster: React.FC<PlayerRosterProps> = ({
               </div>
 
               <div className="text-right">
-                <span className="text-base font-mono font-black text-amber-400">
-                  {player.score}
-                </span>
+                {livesOnly ? (
+                  <span
+                    className="flex items-center gap-0.5 text-xs font-mono font-bold text-slate-500"
+                    aria-label={`${player.lives} lives left`}
+                  >
+                    {player.lives > 0
+                      ? [...Array(player.lives)].map((_, i) => (
+                          <Heart key={i} className="w-4 h-4 fill-current text-rose-500" />
+                        ))
+                      : 'OUT 💀'}
+                  </span>
+                ) : (
+                  <span className="text-base font-mono font-black text-amber-400">
+                    {player.score}
+                  </span>
+                )}
               </div>
             </div>
           );

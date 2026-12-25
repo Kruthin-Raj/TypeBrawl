@@ -25,6 +25,7 @@ export interface Player {
   wpm?: number;
   accuracy?: number;
   finishRank?: number;
+  eliminatedRound?: number; // round in which the last life was lost
 }
 
 export type GameMode = 'keydash-race' | 'bomb-pass' | 'word-blitz' | 'type-or-die';

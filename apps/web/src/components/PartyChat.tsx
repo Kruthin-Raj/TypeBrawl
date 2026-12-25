@@ -14,10 +14,12 @@ const QUICK_EMOJIS = ['🔥', '⚔️', '💀', '🎉', '⚡', '👑', '😎', '
 
 export const PartyChat: React.FC<PartyChatProps> = ({ messages, onSendMessage }) => {
   const [inputVal, setInputVal] = useState('');
-  const chatBottomRef = useRef<HTMLDivElement>(null);
+  const messagesRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    // Scroll only the chat box. scrollIntoView would also drag the page away from the game.
+    const box = messagesRef.current;
+    box?.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
   }, [messages]);
 
   const handleSend = (e: React.FormEvent) => {
@@ -45,7 +47,7 @@ export const PartyChat: React.FC<PartyChatProps> = ({ messages, onSendMessage })
       </div>
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-2 text-xs font-mono">
+      <div ref={messagesRef} className="flex-1 overflow-y-auto p-3 space-y-2 text-xs font-mono">
         {messages.map((msg) => {
           if (msg.isSystem) {
             return (
@@ -71,7 +73,6 @@ export const PartyChat: React.FC<PartyChatProps> = ({ messages, onSendMessage })
             </div>
           );
         })}
-        <div ref={chatBottomRef} />
       </div>
 
       {/* Quick Reaction Emojis */}

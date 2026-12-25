@@ -19,7 +19,8 @@ import {
   RoomState,
   ChatMessage,
   AvatarConfig,
-  RoundResult
+  RoundResult,
+  rankPlayers
 } from '@typefest/shared';
 import {
   Copy,
@@ -648,6 +649,7 @@ export default function PlayRoomPage() {
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1">
                 <div className="lg:col-span-3 order-2 lg:order-1">
                   <PlayerRoster
+                    mode={room.settings.mode}
                     players={room.players}
                     currentTurnPlayerId={room.currentTurnPlayerId}
                     myPlayerId={myId}
@@ -685,7 +687,8 @@ export default function PlayRoomPage() {
         {/* GAME OVER PODIUM */}
         {room.status === 'game-over' && (
           <PodiumModal
-            standings={Object.values(room.players).sort((a, b) => b.score - a.score)}
+            standings={rankPlayers(Object.values(room.players), room.settings.mode)}
+            mode={room.settings.mode}
             onPlayAgain={handleStartGame}
             onReturnToLobby={handleReturnToLobby}
             onExitRoom={handleExitRoom}

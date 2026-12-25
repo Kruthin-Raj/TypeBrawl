@@ -84,6 +84,16 @@ export const MultiplayerRacer: React.FC<MultiplayerRacerProps> = ({
     return Math.min(100, Math.round((currentWordIdx / wordsList.length) * 100));
   }, [currentWordIdx, wordsList.length]);
 
+  // The race ends on the last letter, so the usual Space after it would scroll the page
+  useEffect(() => {
+    if (!isFinished) return;
+    const stopSpaceScroll = (e: KeyboardEvent) => {
+      if (e.key === ' ' && e.target === document.body) e.preventDefault();
+    };
+    window.addEventListener('keydown', stopSpaceScroll);
+    return () => window.removeEventListener('keydown', stopSpaceScroll);
+  }, [isFinished]);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === ' ') {
       e.preventDefault();

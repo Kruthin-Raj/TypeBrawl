@@ -4,7 +4,8 @@ import {
   RoundResult,
   ClientToServerEvents,
   ServerToClientEvents,
-  Player
+  Player,
+  rankPlayers
 } from '@typefest/shared';
 import { WordSelector } from '../words/WordSelector.js';
 
@@ -54,6 +55,7 @@ export class GameEngine {
       p.wpm = 0;
       p.accuracy = 100;
       p.finishRank = undefined;
+      p.eliminatedRound = undefined;
       p.lastSubmitTimeMs = undefined;
     });
 
@@ -87,7 +89,7 @@ export class GameEngine {
     const isEliminationMode = this.room.settings.mode === 'bomb-pass' || this.room.settings.mode === 'type-or-die';
 
     if (
-      this.room.currentRound > this.room.settings.rounds ||
+      (this.room.currentRound > this.room.settings.rounds && !this.isTiedOnLives()) ||
       (isEliminationMode && activePlayers.length <= 1)
     ) {
       this.finishGame();
@@ -332,12 +334,13 @@ export class GameEngine {
     player.lastSubmitTimeMs = elapsedMs;
     player.streak += 1;
 
-    // Calculate score: Base 100 + Speed Bonus (up to 50) + Streak Bonus
+    // Calculate score: Base 100 + Speed Bonus (up to 50) + Streak Bonus.
+    // Hot Potato has no score: words are random, so only lives count.
     const totalDurationMs = this.room.settings.timerSec * 1000;
     const timeRemainingFraction = Math.max(0, (totalDurationMs - elapsedMs) / totalDurationMs);
     const speedBonus = Math.round(timeRemainingFraction * 50);
     const streakBonus = Math.min(player.streak * 10, 50);
-    const scoreDelta = 100 + speedBonus + streakBonus;
+    const scoreDelta = this.room.settings.mode === 'bomb-pass' ? 0 : 100 + speedBonus + streakBonus;
 
     player.score += scoreDelta;
 
@@ -383,6 +386,13 @@ export class GameEngine {
       }
       return { correct: true, scoreDelta };
     }
+  }
+
+  // Hot Potato plays tie-breaker rounds past the limit until one player leads on lives
+  private isTiedOnLives(): boolean {
+    if (this.room.settings.mode !== 'bomb-pass') return false;
+    const [first, second] = rankPlayers(Object.values(this.room.players), 'bomb-pass');
+    return !!second && first.lives === second.lives;
   }
 
   // Someone random to hold the bomb, skipping dropped connections when anyone else is alive
@@ -496,6 +506,7 @@ export class GameEngine {
 
               if (p.lives <= 0) {
                 p.status = 'eliminated';
+                p.eliminatedRound = this.room.currentRound;
                 eliminated.push(p.id);
               }
             }
@@ -553,7 +564,7 @@ export class GameEngine {
 
     this.room.status = 'game-over';
 
-    const standings = Object.values(this.room.players).sort((a, b) => b.score - a.score);
+    const standings = rankPlayers(Object.values(this.room.players), this.room.settings.mode);
 
     this.io.to(this.room.code).emit('game:game_over', standings);
     this.broadcastState();
@@ -579,6 +590,7 @@ export class GameEngine {
       p.wpm = 0;
       p.accuracy = 100;
       p.finishRank = undefined;
+      p.eliminatedRound = undefined;
       p.lastSubmitTimeMs = undefined;
       p.isReady = !!(p.isHost || p.isBot);
     });

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect } from 'react';
-import { Player } from '@typefest/shared';
+import { GameMode, Player } from '@typefest/shared';
 import { Avatar } from './Avatar';
 import confetti from 'canvas-confetti';
 import { Trophy, RotateCcw, Home, LogOut } from 'lucide-react';
@@ -9,6 +9,7 @@ import { sound } from '@/lib/sound';
 
 interface PodiumModalProps {
   standings: Player[];
+  mode: GameMode;
   onPlayAgain: () => void;
   onReturnToLobby?: () => void;
   onExitRoom?: () => void;
@@ -17,6 +18,7 @@ interface PodiumModalProps {
 
 export const PodiumModal: React.FC<PodiumModalProps> = ({
   standings,
+  mode,
   onPlayAgain,
   onReturnToLobby,
   onExitRoom,
@@ -49,6 +51,11 @@ export const PodiumModal: React.FC<PodiumModalProps> = ({
     frame();
   }, []);
 
+  const result = (player: Player) => {
+    if (mode !== 'bomb-pass') return `${player.score} pts`;
+    return player.lives > 0 ? '❤️'.repeat(player.lives) : 'OUT 💀';
+  };
+
   const first = standings[0];
   const second = standings[1];
   const third = standings[2];
@@ -74,7 +81,7 @@ export const PodiumModal: React.FC<PodiumModalProps> = ({
                 {second.nickname}
               </span>
               <span className="text-xs font-mono font-black text-slate-400">
-                {second.score} pts
+                {result(second)}
               </span>
               <div className="w-full h-28 bg-slate-800 rounded-t-xl border-2 border-slate-900 flex items-center justify-center text-2xl font-mono font-black text-slate-300 shadow-retro-sm mt-2">
                 2
@@ -95,7 +102,7 @@ export const PodiumModal: React.FC<PodiumModalProps> = ({
                 {first.nickname}
               </span>
               <span className="text-sm font-mono font-black text-amber-400">
-                {first.score} pts
+                {result(first)}
               </span>
               <div className="w-full h-40 bg-amber-400 rounded-t-xl border-2 border-black flex items-center justify-center text-4xl font-mono font-black text-slate-950 shadow-retro mt-2">
                 1
@@ -111,7 +118,7 @@ export const PodiumModal: React.FC<PodiumModalProps> = ({
                 {third.nickname}
               </span>
               <span className="text-xs font-mono font-black text-amber-600">
-                {third.score} pts
+                {result(third)}
               </span>
               <div className="w-full h-20 bg-amber-900/60 rounded-t-xl border-2 border-slate-900 flex items-center justify-center text-xl font-mono font-black text-white shadow-retro-sm mt-2">
                 3

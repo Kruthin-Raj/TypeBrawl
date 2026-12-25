@@ -89,7 +89,7 @@ export const DisplayBoard: React.FC<DisplayBoardProps> = ({
 
       if (res.correct) {
         sound.playCorrect();
-        setFeedback({ type: 'correct', text: `+${res.scoreDelta} PTS!` });
+        setFeedback({ type: 'correct', text: mode === 'bomb-pass' ? 'PASSED!' : `+${res.scoreDelta} PTS!` });
       } else {
         sound.playError();
         setFeedback({ type: 'wrong', text: res.message || 'TRY AGAIN!' });
@@ -105,7 +105,7 @@ export const DisplayBoard: React.FC<DisplayBoardProps> = ({
       {/* Top Banner (Round & Timer HUD) */}
       <div className="flex items-center justify-between w-full px-4 py-2 mb-2.5 bg-retro-card rounded-xl border-2 border-slate-900 font-mono font-bold text-xs shadow-retro-sm">
         <span className="text-amber-400 uppercase tracking-wider">
-          ROUND {round} / {totalRounds}
+          {mode === 'bomb-pass' && round > totalRounds ? 'TIE-BREAKER ROUND' : `ROUND ${round} / ${totalRounds}`}
         </span>
 
         <div className="flex items-center gap-2">
