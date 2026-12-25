@@ -6,8 +6,7 @@ async function testBombPass() {
   const p1 = io('http://localhost:4000');
   const p2 = io('http://localhost:4000');
 
-  await new Promise((res) => p1.on('connect', res));
-  await new Promise((res) => p2.on('connect', res));
+  await Promise.all([p1, p2].map((p) => new Promise((res) => p.on('connect', res))));
   console.log('Connected p1 and p2 sockets');
 
   // 1. P1 creates bomb-pass room
@@ -77,14 +76,13 @@ async function testBombPass() {
   });
   console.log('Turn submit result (expected true):', validSubmit);
 
-  // 6. Wait for round 2 to start and verify turn passed!
-  const round2 = await new Promise((res) => {
-    p1.on('game:round_start', res);
-  });
-  console.log('Round 2 started:', round2);
-  console.log('New Turn Player ID:', round2.currentTurnPlayerId);
+  // 6. The bomb must now be with the other player, with a new word.
+  // (The next round's first holder is random, so it says nothing about passing.)
+  await new Promise((res) => setTimeout(res, 300));
+  console.log('New Turn Player ID:', p1State.currentTurnPlayerId);
 
-  const passedSuccessfully = round2.currentTurnPlayerId !== round1.currentTurnPlayerId;
+  const passedSuccessfully =
+    p1State.currentTurnPlayerId === nonTurnSocket.id && p1State.currentWord !== round1.word;
   console.log('Bomb passed to next player?:', passedSuccessfully);
 
   p1.disconnect();

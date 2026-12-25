@@ -5,8 +5,9 @@ import { useRouter } from 'next/navigation';
 import { Navbar } from '@/components/Navbar';
 import { AvatarCustomizer } from '@/components/AvatarCustomizer';
 import { AvatarConfig, GameMode } from '@typefest/shared';
-import { getSocket } from '@/lib/socket';
+import { getSocket, SERVER_TIMEOUT_MS } from '@/lib/socket';
 import { sound } from '@/lib/sound';
+import { getSessionId } from '@/lib/session';
 import {
   Play,
   PlusCircle,
@@ -27,6 +28,10 @@ const DEFAULT_AVATAR: AvatarConfig = {
   accessory: 0
 };
 
+// A race is a whole paragraph, so a match needs far fewer of them than single-word rounds
+const ROUND_CHOICES = { race: [1, 3, 5, 10], word: [5, 10, 15, 20] };
+const defaultRounds = (mode: GameMode) => (mode === 'keydash-race' ? 3 : 10);
+
 export default function LandingPage() {
   const router = useRouter();
   const [nickname, setNickname] = useState('TypeMaster');
@@ -42,9 +47,15 @@ export default function LandingPage() {
   const [timerSec, setTimerSec] = useState(8);
   const [difficulty, setDifficulty] = useState<'easy' | 'medium' | 'hard' | 'mixed' | 'gaming' | 'code'>('mixed');
   const [gameMode, setGameMode] = useState<GameMode>('keydash-race');
+  const [rounds, setRounds] = useState(defaultRounds('keydash-race'));
   const [roomPassword, setRoomPassword] = useState('');
   const [isPublic, setIsPublic] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
+
+  const openJoinModal = () => {
+    setErrorMsg('');
+    setShowJoinModal(true);
+  };
 
   // Load guest user from localStorage
   useEffect(() => {
@@ -75,13 +86,20 @@ export default function LandingPage() {
     saveUserToStorage(nickname, av);
   };
 
+  const SERVER_UNREACHABLE = "Can't reach the game server. Check your connection and try again.";
+
   // Quick Play Matchmaking (Joins public room with highest player count for chosen mode)
   const handleQuickPlay = (targetMode: GameMode = 'keydash-race') => {
     sound.playGo();
     const socket = getSocket();
     setErrorMsg('');
+    saveUserToStorage(nickname, avatar);
 
-    socket.emit('room:list', (rooms) => {
+    socket.timeout(SERVER_TIMEOUT_MS).emit('room:list', (err, rooms) => {
+      if (err) {
+        setErrorMsg(SERVER_UNREACHABLE);
+        return;
+      }
       // Find open public rooms matching the selected mode where player limit is not reached
       const available = rooms.filter(
         (r) => !r.hasPassword && r.mode === targetMode && r.playerCount < r.maxPlayers
@@ -98,11 +116,13 @@ export default function LandingPage() {
         // Pick one randomly among the highest player rooms
         const target = topRooms[Math.floor(Math.random() * topRooms.length)];
 
-        socket.emit(
+        socket.timeout(SERVER_TIMEOUT_MS).emit(
           'room:join',
-          { roomCode: target.code, player: { nickname, avatar } },
-          (res) => {
-            if (res.success) {
+          { roomCode: target.code, player: { nickname, avatar }, sessionId: getSessionId() },
+          (joinErr, res) => {
+            if (joinErr) {
+              setErrorMsg(SERVER_UNREACHABLE);
+            } else if (res.success) {
               router.push(`/play/${target.code}`);
             } else {
               handleCreateRoom(targetMode, false);
@@ -122,25 +142,32 @@ export default function LandingPage() {
     const socket = getSocket();
     setErrorMsg('');
 
-    const targetMode = modeOverride || gameMode;
+    saveUserToStorage(nickname, avatar);
 
-    socket.emit(
+    const targetMode = modeOverride || gameMode;
+    // Quick Play rooms are always open; the password only applies to the Host Room form
+    const password = modeOverride ? '' : roomPassword;
+
+    socket.timeout(SERVER_TIMEOUT_MS).emit(
       'room:create',
       {
         settings: {
           mode: targetMode,
           difficulty,
           timerSec,
-          rounds: 10,
+          rounds: modeOverride ? defaultRounds(modeOverride) : rounds,
           maxPlayers: 8,
-          isPublic: isPublic && !roomPassword,
-          password: roomPassword || undefined,
+          isPublic: isPublic && !password,
+          password: password || undefined,
           withBots
         },
-        player: { nickname, avatar }
+        player: { nickname, avatar },
+        sessionId: getSessionId()
       },
-      (res) => {
-        if (res.success && res.roomCode) {
+      (err, res) => {
+        if (err) {
+          setErrorMsg(SERVER_UNREACHABLE);
+        } else if (res.success && res.roomCode) {
           router.push(`/play/${res.roomCode}`);
         } else {
           setErrorMsg(res.error || 'Failed to create room');
@@ -149,8 +176,13 @@ export default function LandingPage() {
     );
   };
 
-  const openHostModalFor = (mode: GameMode) => {
+  const pickMode = (mode: GameMode) => {
     setGameMode(mode);
+    setRounds(defaultRounds(mode));
+  };
+
+  const openHostModalFor = (mode: GameMode) => {
+    pickMode(mode);
     setShowCreateModal(true);
   };
 
@@ -162,16 +194,20 @@ export default function LandingPage() {
     sound.playKeyClick();
     const socket = getSocket();
     setErrorMsg('');
+    saveUserToStorage(nickname, avatar);
 
-    socket.emit(
+    socket.timeout(SERVER_TIMEOUT_MS).emit(
       'room:join',
       {
         roomCode: joinCode.trim().toUpperCase(),
         password: joinPassword || undefined,
-        player: { nickname, avatar }
+        player: { nickname, avatar },
+        sessionId: getSessionId()
       },
-      (res) => {
-        if (res.success) {
+      (err, res) => {
+        if (err) {
+          setErrorMsg(SERVER_UNREACHABLE);
+        } else if (res.success) {
           router.push(`/play/${joinCode.trim().toUpperCase()}`);
         } else {
           setErrorMsg(res.error || 'Could not join room');
@@ -201,7 +237,7 @@ export default function LandingPage() {
           </p>
         </div>
 
-        {errorMsg && (
+        {errorMsg && !showJoinModal && (
           <div className="mb-4 px-4 py-2 bg-rose-500/20 border-2 border-rose-500 rounded-xl text-rose-300 font-mono text-xs font-bold animate-wiggle">
             {errorMsg}
           </div>
@@ -226,6 +262,13 @@ export default function LandingPage() {
               </span>
               <span className="text-[9px] font-mono text-slate-400">MAX 8 PLAYERS</span>
             </div>
+
+            <button
+              onClick={openJoinModal}
+              className="w-full py-2.5 rounded-xl bg-slate-950 hover:bg-slate-900 text-slate-200 font-mono font-bold text-xs uppercase border-2 border-slate-800 hover:border-amber-400/80 flex items-center justify-center gap-1.5 shadow-retro-sm transition-all"
+            >
+              <Hash className="w-3.5 h-3.5 text-amber-400" /> Join a friend with a room code
+            </button>
 
             {/* Mode 1: KeyDash Racing Arena */}
             <div className="p-3 bg-retro-card border-2 border-slate-900 hover:border-amber-400/80 rounded-xl shadow-retro transition-all">
@@ -256,12 +299,6 @@ export default function LandingPage() {
                   <span>HOST ROOM</span>
                 </button>
               </div>
-              <button
-                onClick={() => setShowJoinModal(true)}
-                className="w-full mt-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-900 text-slate-300 font-mono font-bold text-[10px] uppercase border border-slate-800 flex items-center justify-center gap-1"
-              >
-                <Hash className="w-3 h-3 text-amber-400" /> Enter Room Code
-              </button>
             </div>
 
             {/* Mode 2: Hot Potato Arena */}
@@ -293,12 +330,6 @@ export default function LandingPage() {
                   <span>HOST ROOM</span>
                 </button>
               </div>
-              <button
-                onClick={() => setShowJoinModal(true)}
-                className="w-full mt-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-900 text-slate-300 font-mono font-bold text-[10px] uppercase border border-slate-800 flex items-center justify-center gap-1"
-              >
-                <Hash className="w-3 h-3 text-rose-400" /> Enter Room Code
-              </button>
             </div>
 
             {/* Mode 3: Fastest Word Challenge */}
@@ -330,12 +361,6 @@ export default function LandingPage() {
                   <span>HOST ROOM</span>
                 </button>
               </div>
-              <button
-                onClick={() => setShowJoinModal(true)}
-                className="w-full mt-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-900 text-slate-300 font-mono font-bold text-[10px] uppercase border border-slate-800 flex items-center justify-center gap-1"
-              >
-                <Hash className="w-3 h-3 text-cyan-400" /> Enter Room Code
-              </button>
             </div>
 
             {/* Solo Modes Section Divider */}
@@ -344,6 +369,28 @@ export default function LandingPage() {
                 <span>🕹️</span> SOLO ARCADE CAMPAIGNS
               </span>
               <span className="text-[9px] font-mono text-slate-400">MULTI-LEVEL</span>
+            </div>
+
+            {/* Solo Game: KeyDash against AI racers */}
+            <div className="p-3 bg-retro-card border-2 border-slate-900 hover:border-amber-400/80 rounded-xl shadow-retro transition-all">
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-xs font-mono font-black text-amber-300 flex items-center gap-1.5">
+                  <span>🏎️</span> KEYDASH ARCADE RACER
+                </span>
+                <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-300 border border-amber-400/40">
+                  3 AI RIVALS
+                </span>
+              </div>
+              <p className="text-[10px] font-mono text-slate-400 mb-2">
+                Race three AI drivers on your own. Good practice before a multiplayer race!
+              </p>
+              <button
+                onClick={() => router.push('/keydash')}
+                className="w-full py-2 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-mono font-black text-xs uppercase border-2 border-black shadow-retro-sm active:translate-x-[1px] active:translate-y-[1px] flex items-center justify-center gap-1.5 transition-all"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>PLAY SOLO ▶</span>
+              </button>
             </div>
 
             {/* Solo Game 1: Police Chase Escape */}
@@ -405,7 +452,7 @@ export default function LandingPage() {
       {/* CREATE ROOM MODAL (3 Valid Multiplayer Modes) */}
       {showCreateModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-retro-card border-4 border-slate-900 rounded-2xl p-6 max-w-lg w-full shadow-retro">
+          <div className="bg-retro-card border-4 border-slate-900 rounded-2xl p-6 max-w-lg w-full max-h-full overflow-y-auto shadow-retro">
             <h3 className="text-xl font-mono font-black text-amber-300 uppercase tracking-wider mb-4 text-center">
               HOST MULTIPLAYER ROOM
             </h3>
@@ -422,7 +469,7 @@ export default function LandingPage() {
                   ].map((m) => (
                     <button
                       key={m.id}
-                      onClick={() => setGameMode(m.id as GameMode)}
+                      onClick={() => pickMode(m.id as GameMode)}
                       className={`p-2.5 rounded-xl border-2 text-left transition-all ${
                         gameMode === m.id
                           ? 'bg-amber-400 text-slate-950 border-black shadow-retro-sm font-black'
@@ -442,6 +489,28 @@ export default function LandingPage() {
               </div>
 
               <div>
+                <label className="text-slate-400 block mb-1">
+                  {gameMode === 'keydash-race' ? 'NUMBER OF RACES' : 'NUMBER OF ROUNDS'}
+                </label>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {ROUND_CHOICES[gameMode === 'keydash-race' ? 'race' : 'word'].map((count) => (
+                    <button
+                      key={count}
+                      onClick={() => setRounds(count)}
+                      className={`py-2 rounded-lg border-2 text-center transition-all ${
+                        rounds === count
+                          ? 'bg-amber-400 text-slate-950 border-black shadow-retro-sm font-black'
+                          : 'bg-slate-950 text-slate-300 border-slate-900'
+                      }`}
+                    >
+                      {count}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Races and bomb fuses have their own fixed timing, so this only applies here */}
+              {gameMode === 'word-blitz' && <div>
                 <label className="text-slate-400 block mb-1">PER-WORD TIMER LIMIT</label>
                 <div className="grid grid-cols-5 gap-1.5">
                   {[3, 5, 8, 10, 15].map((sec) => (
@@ -458,7 +527,7 @@ export default function LandingPage() {
                     </button>
                   ))}
                 </div>
-              </div>
+              </div>}
 
               <div>
                 <label className="text-slate-400 block mb-1">WORD PACK / DIFFICULTY</label>
@@ -524,6 +593,12 @@ export default function LandingPage() {
               JOIN ROOM
             </h3>
 
+            {errorMsg && (
+              <div role="alert" className="mb-3 px-3 py-2 bg-rose-500/20 border-2 border-rose-500 rounded-xl text-rose-300 font-mono text-xs font-bold text-center">
+                {errorMsg}
+              </div>
+            )}
+
             <div className="flex flex-col gap-3 text-xs font-mono font-bold">
               <div>
                 <label className="text-slate-400 block mb-1">ENTER 6-DIGIT CODE</label>
@@ -552,7 +627,10 @@ export default function LandingPage() {
             <div className="flex gap-2.5 mt-5">
               <button
                 type="button"
-                onClick={() => setShowJoinModal(false)}
+                onClick={() => {
+                  setErrorMsg('');
+                  setShowJoinModal(false);
+                }}
                 className="flex-1 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 font-mono font-bold text-xs border border-slate-700"
               >
                 Cancel

@@ -5,6 +5,9 @@ import Link from 'next/link';
 import { sound } from '@/lib/sound';
 import confetti from 'canvas-confetti';
 import { GameControlsModal } from '@/components/GameControlsModal';
+import { LeaveGameGuard } from '@/components/LeaveGameGuard';
+import { useSoundOn } from '@/lib/useSoundOn';
+import { useTypedKeys } from '@/lib/useTypedKeys';
 import {
   Volume2,
   VolumeX,
@@ -138,7 +141,7 @@ export default function PoliceChasePage() {
   const [totalLettersTyped, setTotalLettersTyped] = useState(0);
 
   // Sound toggle
-  const [soundOn, setSoundOn] = useState(true);
+  const soundOn = useSoundOn();
 
   const hiddenInputRef = useRef<HTMLInputElement>(null);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
@@ -175,7 +178,6 @@ export default function PoliceChasePage() {
     if (typeof window !== 'undefined') {
       const savedFlash = localStorage.getItem('typefest_flashing_fx');
       if (savedFlash !== null) setFlashingFxEnabled(savedFlash === 'true');
-      setSoundOn(sound.isEnabled());
     }
     return () => {
       sound.stopSiren();
@@ -264,32 +266,33 @@ export default function PoliceChasePage() {
 
   // WPM calculation
   const currentWpm = useMemo(() => {
-    const elapsedMinutes = (60 - timeRemaining) / 60;
+    const elapsedMinutes = (activeLevel.timeLimit - timeRemaining) / 60;
     if (elapsedMinutes <= 0.05 || wordsCompleted === 0) return 0;
     return Math.round(wordsCompleted / elapsedMinutes);
-  }, [wordsCompleted, timeRemaining]);
+  }, [wordsCompleted, timeRemaining, activeLevel.timeLimit]);
 
   // Handle typing directly on page
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleKey = (key: string) => {
     if (isPaused) return;
 
-    if (e.key === 'Escape') {
-      setIsPaused(true);
-      setIsControlsModalOpen(true);
-      return;
-    }
+    const isSubmit = key === ' ' || key === 'Enter';
+    const isCharacter = key.length === 1 && !isSubmit;
 
     if (gameState === 'ready') {
-      startChase();
+      if (isCharacter) {
+        startChase(); // falls through, so this key also counts as the first letter typed
+      } else {
+        if (isSubmit) startChase();
+        return;
+      }
+    } else if (gameState !== 'chasing') {
+      return;
     }
-
-    if (gameState !== 'chasing') return;
 
     const targetWord = words[wordIdx] || '';
 
     // Handle Space or Enter to complete word
-    if (e.key === ' ' || e.key === 'Enter') {
-      e.preventDefault();
+    if (isSubmit) {
       setTotalLettersTyped((t) => t + 1);
 
       if (currentInput.trim() === targetWord) {
@@ -329,15 +332,15 @@ export default function PoliceChasePage() {
     }
 
     // Handle Backspace
-    if (e.key === 'Backspace') {
+    if (key === 'Backspace') {
       setCurrentInput((prev) => prev.slice(0, -1));
       return;
     }
 
     // Normal Character typing
-    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (isCharacter) {
       sound.playKeyClick();
-      const nextInput = currentInput + e.key.toLowerCase();
+      const nextInput = currentInput + key.toLowerCase();
       setCurrentInput(nextInput);
 
       setTotalLettersTyped((t) => t + 1);
@@ -348,6 +351,18 @@ export default function PoliceChasePage() {
         sound.playError();
       }
     }
+  };
+
+  const typedKeys = useTypedKeys(handleKey);
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape' && !isPaused) {
+      e.preventDefault();
+      setIsPaused(true);
+      setIsControlsModalOpen(true);
+      return;
+    }
+    typedKeys.onKeyDown(e);
   };
 
   const isNear = gapMeters < 24 && gameState === 'chasing';
@@ -365,12 +380,11 @@ export default function PoliceChasePage() {
     >
       {/* Hidden input to catch keyboard input seamlessly */}
       <input
+        {...typedKeys}
         ref={hiddenInputRef}
-        type="text"
-        className="opacity-0 absolute pointer-events-none"
+        className="opacity-0 absolute pointer-events-none text-base"
         autoFocus
         onKeyDown={handleKeyDown}
-        readOnly
       />
 
       {/* 🚨 RED FLASHING SCREEN ALERT VIGNETTE (Alert only when police is near!) */}
@@ -386,7 +400,7 @@ export default function PoliceChasePage() {
 
       {/* Top Navigation & Game HUD Bar */}
       <header className="w-full bg-[#0a0c10] border-b border-zinc-800/80 px-4 py-3 sticky top-0 z-30">
-        <div className="max-w-6xl mx-auto flex items-center justify-between gap-4">
+        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           
           {/* Logo & Level Badges */}
           <div className="flex items-center gap-2.5">
@@ -401,10 +415,7 @@ export default function PoliceChasePage() {
               {CHASE_LEVELS.map((lvl) => (
                 <button
                   key={lvl.level}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setCurrentLevel(lvl.level);
-                  }}
+                  onClick={() => setCurrentLevel(lvl.level)}
                   disabled={gameState === 'chasing'}
                   className={`px-2 py-0.5 rounded uppercase tracking-wider transition-all ${
                     currentLevel === lvl.level
@@ -423,10 +434,7 @@ export default function PoliceChasePage() {
               {(['novice', 'mid', 'pro'] as const).map((t) => (
                 <button
                   key={t}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setTier(t);
-                  }}
+                  onClick={() => setTier(t)}
                   disabled={gameState === 'chasing'}
                   className={`px-1.5 py-0.5 rounded uppercase tracking-wider transition-all ${
                     tier === t
@@ -501,11 +509,7 @@ export default function PoliceChasePage() {
           <div className="flex items-center gap-2">
             {/* Sound Toggle */}
             <button
-              onClick={(e) => {
-                e.stopPropagation();
-                const next = sound.toggle();
-                setSoundOn(next);
-              }}
+              onClick={() => sound.toggle()}
               title={soundOn ? 'Sound On' : 'Sound Muted'}
               className="p-2 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-white transition-all"
             >
@@ -556,7 +560,7 @@ export default function PoliceChasePage() {
       </header>
 
       {/* Main Body */}
-      <main className="flex-1 max-w-5xl w-full mx-auto p-4 sm:p-6 flex flex-col justify-between gap-6">
+      <main className="flex-1 max-w-5xl w-full mx-auto p-4 sm:p-6 flex flex-col sm:justify-between gap-3 sm:gap-6">
 
         {/* Mobile Stats Row (Visible on small screens) */}
         <div className="grid grid-cols-5 sm:hidden gap-2 bg-zinc-900/80 border border-zinc-800 rounded-xl p-2.5 text-center font-mono">
@@ -597,15 +601,17 @@ export default function PoliceChasePage() {
         </div>
 
         {/* Central Typing Stream (Exact match to video styling) */}
-        <div className="flex flex-col items-center justify-center py-6 px-4">
+        <div className="flex flex-col items-center justify-center py-2 sm:py-6 px-4">
           <div className="max-w-3xl w-full flex flex-wrap items-center justify-center gap-x-3 gap-y-2.5 text-xl sm:text-2xl font-mono leading-relaxed select-none">
             {words.map((w, idx) => {
               const isPast = idx < wordIdx;
               const isCurrent = idx === wordIdx;
+              // Phones only show the next few words, so the chase stays on screen
+              const phoneOnly = idx < wordIdx || idx > wordIdx + 8 ? 'hidden sm:inline' : '';
 
               if (isPast) {
                 return (
-                  <span key={idx} className="text-zinc-600 transition-colors">
+                  <span key={idx} className={`text-zinc-600 transition-colors ${phoneOnly}`}>
                     {w}
                   </span>
                 );
@@ -643,7 +649,7 @@ export default function PoliceChasePage() {
               }
 
               return (
-                <span key={idx} className="text-zinc-300 transition-colors">
+                <span key={idx} className={`text-zinc-300 transition-colors ${phoneOnly}`}>
                   {w}
                 </span>
               );
@@ -651,9 +657,14 @@ export default function PoliceChasePage() {
           </div>
 
           {/* Subtext Prompt */}
-          <div className="mt-8 text-xs font-mono font-bold tracking-widest text-zinc-500 uppercase">
+          <div className="mt-4 sm:mt-8 text-xs font-mono font-bold tracking-widest text-zinc-500 uppercase">
             {gameState === 'ready'
-              ? 'START TYPING TO RUN'
+              ? (
+                <>
+                  <span className="hidden [@media(pointer:coarse)]:inline">TAP HERE, THEN </span>
+                  START TYPING TO RUN
+                </>
+              )
               : isPaused
               ? 'RUN PAUSED — PRESS ESC OR CLICK RESUME'
               : 'KEEP GOING — SPACE TO ACCELERATE'}
@@ -867,7 +878,10 @@ export default function PoliceChasePage() {
                   </button>
                 ) : (
                   <button
-                    onClick={() => initRun(1)}
+                    onClick={() => {
+                      setCurrentLevel(1);
+                      initRun(1);
+                    }}
                     className="flex-1 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-mono font-black text-xs uppercase tracking-wider border-2 border-black shadow-retro-sm transition-all"
                   >
                     ALL CLEARED! REPLAY L1 ▶
@@ -885,11 +899,21 @@ export default function PoliceChasePage() {
         onClose={() => {
           setIsControlsModalOpen(false);
           setIsPaused(false);
+          setFlashingFxEnabled(localStorage.getItem('typefest_flashing_fx') !== 'false');
           setTimeout(() => hiddenInputRef.current?.focus(), 50);
         }}
         onRestart={initRun}
         gameTitle="Police Pursuit Escape"
         gameModeBadge="HOT PURSUIT"
+      />
+
+      <LeaveGameGuard
+        active={gameState === 'chasing'}
+        message="Your current run will be lost if you go to another page."
+        onPrompt={() => setIsPaused(true)}
+        onStay={() => {
+          if (!isControlsModalOpen) setIsPaused(false);
+        }}
       />
     </div>
   );

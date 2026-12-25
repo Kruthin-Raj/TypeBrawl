@@ -7,6 +7,9 @@ import { EASY_WORDS, MEDIUM_WORDS, HARD_WORDS, GAMING_WORDS } from '@typefest/sh
 import { sound } from '@/lib/sound';
 import confetti from 'canvas-confetti';
 import { GameControlsModal } from '@/components/GameControlsModal';
+import { LeaveGameGuard } from '@/components/LeaveGameGuard';
+import { useSoundOn } from '@/lib/useSoundOn';
+import { useTypedKeys } from '@/lib/useTypedKeys';
 import {
   Crosshair,
   Shield,
@@ -21,6 +24,9 @@ import {
   Volume2,
   VolumeX
 } from 'lucide-react';
+
+// Fully typed: a torpedo is already on its way, so it is no longer a target or a threat
+const isDestroyed = (enemy: EnemyTarget): boolean => enemy.typedIndex >= enemy.word.length;
 
 export type ShipSize = 'small' | 'medium' | 'large' | 'huge';
 
@@ -136,7 +142,7 @@ export default function ArcadeShooterPage() {
   const [difficulty, setDifficulty] = useState<'cadet' | 'commander' | 'ace'>('commander');
   const [hullColor, setHullColor] = useState('#06B6D4');
   const [screenShake, setScreenShake] = useState(false);
-  const [soundOn, setSoundOn] = useState(true);
+  const soundOn = useSoundOn();
 
   // Stats
   const [score, setScore] = useState(0);
@@ -155,6 +161,7 @@ export default function ArcadeShooterPage() {
   const spawnRef = useRef<NodeJS.Timeout | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const hiddenInputRef = useRef<HTMLInputElement>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
 
   const baseSpeed = activeSector.baseSpeed * (difficulty === 'cadet' ? 0.8 : difficulty === 'commander' ? 1.0 : 1.25);
 
@@ -174,9 +181,6 @@ export default function ArcadeShooterPage() {
 
   useEffect(() => {
     initGame();
-    if (typeof window !== 'undefined') {
-      setSoundOn(sound.isEnabled());
-    }
     return () => {
       if (loopRef.current) clearInterval(loopRef.current);
       if (spawnRef.current) clearInterval(spawnRef.current);
@@ -199,6 +203,11 @@ export default function ArcadeShooterPage() {
     setExplosions([]);
     setActiveTargetId(null);
     setTimeout(() => hiddenInputRef.current?.focus(), 50);
+
+    // On phones, keep the battlefield in view once the on-screen keyboard has opened
+    if (window.matchMedia('(pointer: coarse)').matches) {
+      setTimeout(() => canvasRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 400);
+    }
   };
 
   // Helper to determine ship size & name based on word length / wave
@@ -263,14 +272,15 @@ export default function ArcadeShooterPage() {
     loopRef.current = setInterval(() => {
       setEnemies((prev) => {
         const nextEnemies: EnemyTarget[] = [];
-        let tookDamage = false;
+        const breachedIds: string[] = [];
 
         prev.forEach((enemy) => {
           const nextY = enemy.y + enemy.speed;
 
           // If enemy reaches the defense perimeter threshold (y >= 86%)
           if (nextY >= 86) {
-            tookDamage = true;
+            if (isDestroyed(enemy)) return;
+            breachedIds.push(enemy.id);
             sound.playExplosion('large');
             triggerScreenShake();
           } else {
@@ -278,7 +288,7 @@ export default function ArcadeShooterPage() {
           }
         });
 
-        if (tookDamage) {
+        if (breachedIds.length > 0) {
           setShields((s) => {
             const nextShield = s - 1;
             if (nextShield <= 0) {
@@ -287,7 +297,7 @@ export default function ArcadeShooterPage() {
             }
             return Math.max(0, nextShield);
           });
-          setActiveTargetId(null);
+          setActiveTargetId((id) => (id && breachedIds.includes(id) ? null : id));
         }
 
         return nextEnemies;
@@ -340,7 +350,6 @@ export default function ArcadeShooterPage() {
             // If torpedo, remove enemy
             if (proj.type === 'torpedo') {
               setEnemies((ens) => ens.filter((e) => e.id !== proj.enemyId));
-              setActiveTargetId(null);
             }
           } else {
             // Update bullet position along trajectory
@@ -423,16 +432,10 @@ export default function ArcadeShooterPage() {
   };
 
   // Typing lock-on & firing handler
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleKey = (key: string) => {
     if (gameState !== 'playing' || isPaused) return;
 
-    if (e.key === 'Escape') {
-      setIsPaused(true);
-      setIsControlsModalOpen(true);
-      return;
-    }
-
-    const pressedKey = e.key.toLowerCase();
+    const pressedKey = key.toLowerCase();
     if (pressedKey.length !== 1 || !/^[a-z]$/i.test(pressedKey)) return;
 
     // Check if we currently have an active locked target
@@ -448,9 +451,16 @@ export default function ArcadeShooterPage() {
 
           // Fire bullet/projectile!
           fireProjectile(target, isWordFinished);
+          setEnemies((prev) =>
+            prev.map((en) =>
+              en.id === target.id ? { ...en, typedIndex: nextTyped } : en
+            )
+          );
 
           if (isWordFinished) {
-            // Target destroyed by torpedo impact
+            // Release the lock now so the next word can be typed while the torpedo flies
+            setActiveTargetId(null);
+
             const pointsGain =
               target.size === 'huge'
                 ? 400
@@ -478,12 +488,6 @@ export default function ArcadeShooterPage() {
               }
               return currentScore;
             });
-          } else {
-            setEnemies((prev) =>
-              prev.map((en) =>
-                en.id === activeTargetId ? { ...en, typedIndex: nextTyped } : en
-              )
-            );
           }
           return;
         } else {
@@ -497,7 +501,7 @@ export default function ArcadeShooterPage() {
 
     // No target currently locked on: find closest enemy starting with pressedKey!
     const matchingEnemies = enemies
-      .filter((en) => en.word[0].toLowerCase() === pressedKey)
+      .filter((en) => !isDestroyed(en) && en.word[0].toLowerCase() === pressedKey)
       .sort((a, b) => b.y - a.y); // Closest / lowest first!
 
     if (matchingEnemies.length > 0) {
@@ -520,6 +524,18 @@ export default function ArcadeShooterPage() {
       sound.playError();
       setStreak(0);
     }
+  };
+
+  const typedKeys = useTypedKeys(handleKey);
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape' && gameState === 'playing' && !isPaused) {
+      e.preventDefault();
+      setIsPaused(true);
+      setIsControlsModalOpen(true);
+      return;
+    }
+    typedKeys.onKeyDown(e);
   };
 
   // Render SVG Alien Ship based on variant
@@ -645,10 +661,8 @@ export default function ArcadeShooterPage() {
 
             {/* Sound Toggle */}
             <button
-              onClick={() => {
-                const next = sound.toggle();
-                setSoundOn(next);
-              }}
+              onMouseDown={(e) => e.preventDefault()} // keep typing focus in the game
+              onClick={() => sound.toggle()}
               title={soundOn ? 'Sound On' : 'Sound Muted'}
               className="p-2 rounded-xl bg-slate-950 border-2 border-slate-900 text-slate-300 hover:text-white shadow-retro-sm transition-all"
             >
@@ -743,8 +757,9 @@ export default function ArcadeShooterPage() {
 
         {/* 🌌 RETRO ARCADE SPACE DEFENSE CANVAS */}
         <div
+          ref={canvasRef}
           onClick={() => hiddenInputRef.current?.focus()}
-          className="relative h-[430px] bg-[#07090e] border-4 border-slate-900 rounded-2xl shadow-retro-lg overflow-hidden cursor-crosshair select-none"
+          className="relative scroll-mt-16 h-[330px] sm:h-[430px] bg-[#07090e] border-4 border-slate-900 rounded-2xl shadow-retro-lg overflow-hidden cursor-crosshair select-none"
         >
           {/* Animated Twinkling Starfield */}
           <div
@@ -757,10 +772,10 @@ export default function ArcadeShooterPage() {
 
           {/* Hidden input to catch keyboard keystrokes */}
           <input
+            {...typedKeys}
             ref={hiddenInputRef}
-            type="text"
             onKeyDown={handleKeyDown}
-            className="absolute opacity-0 pointer-events-none"
+            className="absolute bottom-0 left-0 opacity-0 pointer-events-none text-base"
           />
 
           {/* Incoming Descending Alien Ships (Variants based on word difficulty) */}
@@ -1021,6 +1036,7 @@ export default function ArcadeShooterPage() {
             {HULL_COLORS.map((c) => (
               <button
                 key={c.hex}
+                onMouseDown={(e) => e.preventDefault()} // keep typing focus in the game
                 onClick={() => setHullColor(c.hex)}
                 className={`w-6 h-6 rounded-lg border-2 transition-all ${
                   hullColor === c.hex ? 'border-white scale-110 shadow-retro-sm' : 'border-black'
@@ -1044,6 +1060,15 @@ export default function ArcadeShooterPage() {
         onRestart={initGame}
         gameTitle="Laser Type Shooter"
         gameModeBadge="TURRET DEFENSE"
+      />
+
+      <LeaveGameGuard
+        active={gameState === 'playing'}
+        message="Your current run will be lost if you go to another page."
+        onPrompt={() => setIsPaused(true)}
+        onStay={() => {
+          if (!isControlsModalOpen) setIsPaused(false);
+        }}
       />
     </div>
   );

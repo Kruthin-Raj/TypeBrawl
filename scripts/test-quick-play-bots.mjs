@@ -21,15 +21,17 @@ async function testQuickPlayBots() {
           timerSec: 5,
           rounds: 5,
           maxPlayers: 8,
-          isPublic: true,
-          withBots: true
+          isPublic: true
         },
         player: { nickname: 'HumanPlayer', avatar: { color: '#F59E0B', eyes: 0, mouth: 0, accessory: 0 } }
       },
       res
     );
   });
-  console.log('Room created with 4 bots:', createRes.roomCode);
+  console.log('Room created:', createRes.roomCode);
+
+  // Rooms start without bots; the host adds them
+  for (let i = 0; i < 4; i++) socket.emit('room:add_bot');
 
   await new Promise((res) => setTimeout(res, 300));
   const roomState = latestState;
@@ -47,27 +49,21 @@ async function testQuickPlayBots() {
   console.log('Starting KeyDash Race with 4 bots...');
   socket.emit('room:start');
 
-  let botWordSolved = [];
-  socket.on('game:word_solved', (data) => {
-    console.log(`Word solved by: ${data.nickname} (+${data.points} pts in ${data.timeSec}s)`);
-    botWordSolved.push(data);
-  });
-
   const round1 = await new Promise((res) => socket.on('game:round_start', res));
   console.log('Round 1 active word:', round1.word);
 
   // Wait 4 seconds for bots to type their words
   await new Promise((res) => setTimeout(res, 4000));
 
-  console.log(`Total word solves recorded: ${botWordSolved.length}`);
-  const botsWhoSolved = botWordSolved.filter(b => b.nickname !== 'HumanPlayer');
+  const racing = Object.values(latestState.players).filter((p) => p.isBot && p.progressPercent > 0);
+  console.log(`Bots moving along the track: ${racing.length}`);
 
-  if (botsWhoSolved.length === 0) {
-    console.error('No bots submitted word!');
+  if (racing.length !== 4) {
+    console.error(`Expected all 4 bots to be racing, got ${racing.length}`);
     process.exit(1);
   }
 
-  console.log('Bots successfully typed and solved words in real-time!');
+  console.log('Bots are racing in real-time!');
 
   socket.emit('room:leave');
   socket.disconnect();

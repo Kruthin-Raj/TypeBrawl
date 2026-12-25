@@ -117,7 +117,9 @@ export const PlayerRoster: React.FC<PlayerRosterProps> = ({
                       </span>
                     )}
 
-                    {player.status === 'typing' && (
+                    {player.disconnected && <span className="font-bold text-slate-500">RECONNECTING...</span>}
+
+                    {player.status === 'typing' && !player.disconnected && (
                       <span className="font-bold text-amber-400 animate-pulse">
                         TYPING...
                       </span>

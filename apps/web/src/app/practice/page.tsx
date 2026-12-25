@@ -5,6 +5,9 @@ import Link from 'next/link';
 import { Navbar } from '@/components/Navbar';
 import { VirtualKeyboard } from '@/components/VirtualKeyboard';
 import { GameControlsModal } from '@/components/GameControlsModal';
+import { LeaveGameGuard } from '@/components/LeaveGameGuard';
+import { useSoundOn } from '@/lib/useSoundOn';
+import { usePausableStart } from '@/lib/usePausableStart';
 import {
   PRACTICE_LESSONS,
   PRACTICE_PARAGRAPHS,
@@ -52,7 +55,7 @@ export default function PracticePage() {
   // Pause & Controls
   const [isPaused, setIsPaused] = useState(false);
   const [isControlsModalOpen, setIsControlsModalOpen] = useState(false);
-  const [soundOn, setSoundOn] = useState(true);
+  const soundOn = useSoundOn();
 
   // Sub-settings
   const [timedDuration, setTimedDuration] = useState<number>(30); // 15, 30, 60, 120
@@ -75,10 +78,11 @@ export default function PracticePage() {
   const hiddenInputRef = useRef<HTMLInputElement>(null);
   const timerIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
+  usePausableStart(isPaused, setStartTime);
+
+  // Ready to type straight away, without clicking the text first
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      setSoundOn(sound.isEnabled());
-    }
+    hiddenInputRef.current?.focus();
   }, []);
 
   // Generate words helper
@@ -150,7 +154,7 @@ export default function PracticePage() {
   const pickQuotesMode = () => {
     setMode('quotes');
     const randomQuote = FAMOUS_QUOTES[Math.floor(Math.random() * FAMOUS_QUOTES.length)];
-    startTest(`"${randomQuote.quote}" — ${randomQuote.author}`);
+    startTest(`"${randomQuote.quote}" - ${randomQuote.author}`);
   };
 
   const pickCodeMode = (lang: 'javascript' | 'python' | 'html_css' | 'sql') => {
@@ -177,43 +181,50 @@ export default function PracticePage() {
     if (!customInputText.trim()) return;
     setMode('custom');
     setShowCustomModal(false);
-    startTest(customInputText.trim().replace(/\s+/g, ' '));
+    // Text copied from documents has curly quotes and long dashes that keyboards can't type
+    const typeable = customInputText
+      .replace(/[\u2018\u2019]/g, "'")
+      .replace(/[\u201C\u201D]/g, '"')
+      .replace(/[\u2013\u2014]/g, '-')
+      .replace(/\u2026/g, '...');
+    startTest(typeable.trim().replace(/\s+/g, ' '));
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') {
-      setIsPaused(!isPaused);
-      setIsControlsModalOpen(!isPaused);
+      if (isPaused) return; // the pause menu handles closing itself
+      e.preventDefault();
+      setIsPaused(true);
+      setIsControlsModalOpen(true);
       return;
     }
 
     if (isFinished || isPaused) return;
     sound.playKeyClick();
-
-    if (e.key === 'Backspace') return;
-
-    if (e.key.length === 1) {
-      if (!startTime) setStartTime(Date.now());
-
-      const nextCharIndex = typedText.length;
-      const expectedChar = targetText[nextCharIndex];
-
-      if (e.key !== expectedChar) {
-        setIsErrorKey(true);
-        setErrors((prev) => prev + 1);
-        sound.playError();
-      } else {
-        setIsErrorKey(false);
-      }
-    }
   };
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (isFinished || isPaused) return;
-    const val = e.target.value;
+    // Phones can swap in curly quotes, which would never match the text
+    const val = e.target.value.replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"');
 
     if (val.length > targetText.length) return;
     setTypedText(val);
+
+    // Checked here rather than on key press because phone keyboards don't report which key it was
+    let newErrors = 0;
+    for (let i = typedText.length; i < val.length; i++) {
+      if (val[i] !== targetText[i]) newErrors++;
+    }
+    if (val.length > typedText.length) {
+      if (!startTime) setStartTime(Date.now());
+      setIsErrorKey(val[val.length - 1] !== targetText[val.length - 1]);
+    }
+    const totalErrors = errors + newErrors;
+    if (newErrors > 0) {
+      setErrors(totalErrors);
+      sound.playError();
+    }
 
     if (startTime) {
       const elapsedMinutes = (Date.now() - startTime) / 60000;
@@ -223,12 +234,17 @@ export default function PracticePage() {
         setWpm(currentWpm);
       }
 
-      const totalKeystrokes = val.length + errors;
+      const totalKeystrokes = val.length + totalErrors;
       const acc = totalKeystrokes > 0 ? Math.round((val.length / totalKeystrokes) * 100) : 100;
       setAccuracy(acc);
     }
 
-    if (val === targetText) {
+    if (mode === 'timed') {
+      // Only the clock ends a sprint, so keep words coming for fast typists
+      if (targetText.length - val.length < 80) {
+        setTargetText(`${targetText} ${getRandomWordList(20)}`);
+      }
+    } else if (val.length === targetText.length) {
       setIsFinished(true);
       sound.playCorrect();
     }
@@ -265,10 +281,8 @@ export default function PracticePage() {
           {/* Action Controls: Sound + Pause + Options + Exit */}
           <div className="flex items-center gap-2">
             <button
-              onClick={() => {
-                const next = sound.toggle();
-                setSoundOn(next);
-              }}
+              onMouseDown={(e) => e.preventDefault()} // keep typing focus in the game
+              onClick={() => sound.toggle()}
               title={soundOn ? 'Sound On' : 'Sound Muted'}
               className="p-2 rounded-xl bg-slate-950 border-2 border-slate-900 text-slate-300 hover:text-white shadow-retro-sm transition-all"
             >
@@ -517,10 +531,15 @@ export default function PracticePage() {
           <input
             ref={hiddenInputRef}
             type="text"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            aria-label="Type here"
             value={typedText}
             onChange={handleInputChange}
             onKeyDown={handleKeyDown}
-            className="absolute opacity-0 pointer-events-none"
+            className="absolute opacity-0 pointer-events-none text-base"
           />
 
           {isFinished ? (
@@ -566,7 +585,7 @@ export default function PracticePage() {
         </div>
 
         {/* Virtual Keyboard with Finger Guidance */}
-        <div className="mt-1">
+        <div className="mt-1 hidden sm:block">
           <VirtualKeyboard currentKey={expectedChar} isError={isErrorKey} />
         </div>
       </main>
@@ -617,6 +636,15 @@ export default function PracticePage() {
         onRestart={() => startTest(targetText, mode === 'timed' ? timedDuration : null)}
         gameTitle="Typing Training Grounds"
         gameModeBadge="PRACTICE"
+      />
+
+      <LeaveGameGuard
+        active={startTime !== null && !isFinished}
+        message="Your current drill will be lost if you go to another page."
+        onPrompt={() => setIsPaused(true)}
+        onStay={() => {
+          if (!isControlsModalOpen) setIsPaused(false);
+        }}
       />
     </div>
   );

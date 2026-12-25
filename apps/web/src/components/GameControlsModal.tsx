@@ -59,7 +59,8 @@ export const GameControlsModal: React.FC<GameControlsModalProps> = ({
   // Handle ESC key to toggle resume/pause
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      // defaultPrevented: the game already used this same key press to open the menu
+      if (e.key === 'Escape' && !e.defaultPrevented) {
         if (isOpen) {
           if (activeTab === 'options' || activeTab === 'exitConfirm') {
             setActiveTab('pause');

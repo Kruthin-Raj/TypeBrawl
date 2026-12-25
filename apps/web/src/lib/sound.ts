@@ -5,6 +5,7 @@ class SoundEngine {
   private sirenOsc: OscillatorNode | null = null;
   private sirenGain: GainNode | null = null;
   private sirenLfo: OscillatorNode | null = null;
+  private listeners: Set<() => void> = new Set();
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -12,7 +13,8 @@ class SoundEngine {
       this.enabled = saved !== null ? saved === 'true' : true;
       const savedVol = localStorage.getItem('typefest_sound_volume');
       if (savedVol !== null) {
-        this.masterVolume = parseFloat(savedVol) || 0.8;
+        const volume = parseFloat(savedVol);
+        if (!Number.isNaN(volume)) this.masterVolume = volume;
       }
     }
   }
@@ -43,6 +45,15 @@ class SoundEngine {
     if (!value) {
       this.stopSiren();
     }
+    this.listeners.forEach((listener) => listener());
+  }
+
+  // Notifies when sound is switched on or off. Returns the unsubscribe function.
+  public subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
   }
 
   public getVolume(): number {

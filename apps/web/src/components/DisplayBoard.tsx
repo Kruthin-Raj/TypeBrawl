@@ -291,6 +291,10 @@ export const DisplayBoard: React.FC<DisplayBoardProps> = ({
           <input
             ref={inputRef}
             type="text"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
             value={inputVal}
             onChange={(e) => setInputVal(e.target.value)}
             onKeyDown={handleKeyDown}
