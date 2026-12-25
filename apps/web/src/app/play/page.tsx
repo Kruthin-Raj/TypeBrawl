@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { Navbar } from '@/components/Navbar';
-import { getSocket } from '@/lib/socket';
+import { getSocket, SERVER_TIMEOUT_MS } from '@/lib/socket';
 import { PublicRoomSummary } from '@typefest/shared';
 import { Users, Lock, Timer, Gamepad2, ArrowRight, RefreshCw, Plus } from 'lucide-react';
 import Link from 'next/link';
@@ -12,12 +12,14 @@ export default function PlayBrowserPage() {
   const router = useRouter();
   const [rooms, setRooms] = useState<PublicRoomSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  const [unreachable, setUnreachable] = useState(false);
 
   const fetchRooms = () => {
     setLoading(true);
     const socket = getSocket();
-    socket.emit('room:list', (list) => {
-      setRooms(list);
+    socket.timeout(SERVER_TIMEOUT_MS).emit('room:list', (err, list) => {
+      setUnreachable(!!err);
+      setRooms(err ? [] : list);
       setLoading(false);
     });
   };
@@ -70,6 +72,17 @@ export default function PlayBrowserPage() {
           <div className="flex-1 flex items-center justify-center py-20 text-slate-500 font-mono font-bold text-xs">
             SCANNING ARENA FREQUENCIES...
           </div>
+        ) : unreachable ? (
+          <div role="alert" className="flex-1 flex flex-col items-center justify-center py-20 text-center font-mono">
+            <h3 className="text-lg font-black text-slate-200">CAN&apos;T REACH THE GAME SERVER</h3>
+            <p className="text-xs text-slate-500 max-w-sm mt-1 mb-4">Check your connection, then try again.</p>
+            <button
+              onClick={fetchRooms}
+              className="px-6 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs uppercase tracking-wider border-2 border-black shadow-retro"
+            >
+              TRY AGAIN
+            </button>
+          </div>
         ) : rooms.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center py-20 text-center">
             <div className="w-16 h-16 rounded-2xl bg-retro-card border-2 border-slate-900 flex items-center justify-center text-3xl mb-3 shadow-retro">
@@ -115,9 +128,11 @@ export default function PlayBrowserPage() {
                     <span className="bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
                       {room.mode}
                     </span>
-                    <span className="bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
-                      {room.timerSec}s
-                    </span>
+                    {room.mode !== 'keydash-race' && room.mode !== 'bomb-pass' && (
+                      <span className="bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
+                        {room.timerSec}s
+                      </span>
+                    )}
                     <span className="bg-slate-950 px-2 py-0.5 rounded border border-slate-800 uppercase">
                       {room.difficulty}
                     </span>

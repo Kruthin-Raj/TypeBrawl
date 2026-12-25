@@ -62,11 +62,40 @@ app.get('/api/rooms', (_req, res) => {
   res.json(roomManager.getPublicRooms());
 });
 
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+
+const isValidPayload = (event: string, args: unknown[]): boolean => {
+  const [first, second] = args;
+  switch (event) {
+    case 'room:create':
+      return isObject(first) && isObject(first.settings) && isObject(first.player) && typeof second === 'function';
+    case 'room:join':
+      return isObject(first) && isObject(first.player) && typeof second === 'function';
+    case 'room:list':
+      return typeof first === 'function';
+    case 'game:submit_word':
+      return typeof first === 'string' && typeof second === 'function';
+    case 'game:race_progress':
+      return (
+        isObject(first) &&
+        [first.progressPercent, first.wpm, first.accuracy].every((n) => Number.isFinite(n))
+      );
+    default:
+      return true;
+  }
+};
+
 io.on('connection', (socket) => {
+  // Payloads come from untrusted clients: a malformed one must not throw out of a
+  // handler, because an uncaught exception would take the server down for every room.
+  socket.use(([event, ...args], next) => {
+    if (isValidPayload(event, args)) next();
+  });
+
   // Create Room
   socket.on('room:create', (payload, callback) => {
     try {
-      const res = roomManager.createRoom(socket, payload.settings, payload.player);
+      const res = roomManager.createRoom(socket, payload.settings, payload.player, payload.sessionId);
       callback(res);
     } catch (err: any) {
       callback({ success: false, error: err.message || 'Failed to create room' });
@@ -76,7 +105,7 @@ io.on('connection', (socket) => {
   // Join Room
   socket.on('room:join', (payload, callback) => {
     try {
-      const res = roomManager.joinRoom(socket, payload.roomCode, payload.password, payload.player);
+      const res = roomManager.joinRoom(socket, payload.roomCode, payload.password, payload.player, payload.sessionId);
       callback(res);
     } catch (err: any) {
       callback({ success: false, error: err.message || 'Failed to join room' });

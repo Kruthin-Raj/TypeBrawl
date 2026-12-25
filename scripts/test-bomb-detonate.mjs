@@ -6,8 +6,7 @@ async function testBombDetonate() {
   const p1 = io('http://localhost:4000');
   const p2 = io('http://localhost:4000');
 
-  await new Promise((res) => p1.on('connect', res));
-  await new Promise((res) => p2.on('connect', res));
+  await Promise.all([p1, p2].map((p) => new Promise((res) => p.on('connect', res))));
 
   const createRes = await new Promise((res) => {
     p1.emit(

@@ -31,11 +31,16 @@ const BOT_PRESETS = [
   }
 ];
 
+// How long a dropped player's seat (score, lives, host role) is held for them to come back
+const SEAT_HOLD_MS = 30_000;
+
 export class RoomManager {
   private io: Server<ClientToServerEvents, ServerToClientEvents>;
   private rooms: Map<string, RoomState> = new Map();
   private engines: Map<string, GameEngine> = new Map();
   private socketToRoom: Map<string, string> = new Map();
+  // Player id -> the private token their browser tab uses to reclaim the seat. Never sent to clients.
+  private seatTokens: Map<string, string> = new Map();
 
   constructor(io: Server<ClientToServerEvents, ServerToClientEvents>) {
     this.io = io;
@@ -53,7 +58,8 @@ export class RoomManager {
   public createRoom(
     socket: Socket<ClientToServerEvents, ServerToClientEvents>,
     rawSettings: Omit<RoomSettings, 'roomCode'>,
-    playerData: { nickname: string; avatar: AvatarConfig }
+    playerData: { nickname: string; avatar: AvatarConfig },
+    sessionId?: string
   ): { success: boolean; roomCode?: string; error?: string } {
     // If socket is already in a room, leave it first to prevent ghost room bugs
     if (this.socketToRoom.has(socket.id)) {
@@ -86,7 +92,7 @@ export class RoomManager {
       mode: validatedMode,
       roomCode: code,
       timerSec: Math.max(3, Math.min(rawSettings.timerSec || 8, 30)),
-      rounds: Math.max(5, Math.min(rawSettings.rounds || 10, 50)),
+      rounds: Math.max(1, Math.min(rawSettings.rounds || 10, 50)),
       maxPlayers: Math.max(2, Math.min(rawSettings.maxPlayers || 8, 12))
     };
 
@@ -105,6 +111,7 @@ export class RoomManager {
 
     this.rooms.set(code, roomState);
     this.socketToRoom.set(socket.id, code);
+    this.rememberSeat(playerId, sessionId);
     socket.join(code);
 
     const engine = new GameEngine(this.io, roomState, () => {
@@ -120,7 +127,8 @@ export class RoomManager {
     socket: Socket<ClientToServerEvents, ServerToClientEvents>,
     code: string,
     password: string | undefined,
-    playerData: { nickname: string; avatar: AvatarConfig }
+    playerData: { nickname: string; avatar: AvatarConfig },
+    sessionId?: string
   ): { success: boolean; error?: string } {
     const cleanCode = code.trim().toUpperCase();
     const room = this.rooms.get(cleanCode);
@@ -129,16 +137,24 @@ export class RoomManager {
       return { success: false, error: 'Room does not exist' };
     }
 
-    if (room.settings.password && room.settings.password !== password) {
-      return { success: false, error: 'Incorrect room password' };
-    }
-
     // If socket is already in THIS room (e.g. host who just created the room), do NOT destroy or leave the room!
     if (this.socketToRoom.get(socket.id) === cleanCode && room.players[socket.id]) {
       room.players[socket.id].nickname = playerData.nickname.trim().slice(0, 16) || room.players[socket.id].nickname;
       room.players[socket.id].avatar = playerData.avatar || room.players[socket.id].avatar;
       socket.emit('room:state', room);
       return { success: true };
+    }
+
+    // Back after a refresh or dropped connection: hand the same seat back
+    const heldSeatId = sessionId && Object.keys(room.players).find((id) => this.seatTokens.get(id) === sessionId);
+    if (heldSeatId) {
+      this.leaveRoom(socket);
+      this.reclaimSeat(socket, room, heldSeatId);
+      return { success: true };
+    }
+
+    if (room.settings.password && room.settings.password !== password) {
+      return { success: false, error: 'Incorrect room password' };
     }
 
     if (Object.keys(room.players).length >= room.settings.maxPlayers && !room.players[socket.id]) {
@@ -175,6 +191,7 @@ export class RoomManager {
 
     room.players[playerId] = newPlayer;
     this.socketToRoom.set(socket.id, cleanCode);
+    this.rememberSeat(playerId, sessionId);
     socket.join(cleanCode);
 
     // Make sure engine exists for the room
@@ -201,51 +218,11 @@ export class RoomManager {
   }
 
   public leaveRoom(socket: Socket<ClientToServerEvents, ServerToClientEvents>): void {
-    const socketId = socket.id;
-    const code = this.socketToRoom.get(socketId);
+    const code = this.socketToRoom.get(socket.id);
     if (!code) return;
 
-    this.socketToRoom.delete(socketId);
     socket.leave(code);
-
-    const room = this.rooms.get(code);
-    if (!room) return;
-
-    const leavingPlayer = room.players[socketId];
-    delete room.players[socketId];
-
-    const remainingHumans = Object.values(room.players).filter((p) => !p.isBot);
-
-    if (remainingHumans.length === 0) {
-      // Room has no human players left, clean up engine and delete room immediately
-      const engine = this.engines.get(code);
-      if (engine) engine.stop();
-      this.engines.delete(code);
-      this.rooms.delete(code);
-      return;
-    }
-
-    // If host left, elect new host from remaining humans
-    if (room.hostId === socketId) {
-      room.hostId = remainingHumans[0].id;
-      room.players[room.hostId].isHost = true;
-      room.players[room.hostId].isReady = true;
-    }
-
-    this.io.to(code).emit('room:player_left', socketId);
-    this.io.to(code).emit('room:state', room);
-
-    if (leavingPlayer) {
-      const leaveMsg: ChatMessage = {
-        id: `sys-${Date.now()}`,
-        senderId: 'system',
-        senderName: 'TypeFest',
-        text: `${leavingPlayer.nickname} left the room.`,
-        timestamp: Date.now(),
-        isSystem: true
-      };
-      this.io.to(code).emit('chat:message', leaveMsg);
-    }
+    this.removePlayer(socket.id, code);
   }
 
   public handleDisconnect(socketId: string): void {
@@ -254,6 +231,74 @@ export class RoomManager {
 
     this.socketToRoom.delete(socketId);
     const room = this.rooms.get(code);
+    const player = room?.players[socketId];
+    if (!room || !player) return;
+
+    // Often just a refresh or a network blip, so hold the seat instead of dropping the player
+    player.disconnected = true;
+    this.engines.get(code)?.handlePlayerGone(socketId);
+    this.io.to(code).emit('room:state', room);
+    this.sendSystemMessage(code, `${player.nickname} lost connection. Holding their spot...`);
+
+    setTimeout(() => {
+      if (this.rooms.get(code) === room && room.players[socketId]?.disconnected) {
+        this.removePlayer(socketId, code);
+      }
+    }, SEAT_HOLD_MS);
+  }
+
+  private rememberSeat(playerId: string, sessionId?: string): void {
+    if (typeof sessionId === 'string' && sessionId.length >= 16 && sessionId.length <= 64) {
+      this.seatTokens.set(playerId, sessionId);
+    }
+  }
+
+  // Moves a player's seat from their old connection to their new one
+  private reclaimSeat(
+    socket: Socket<ClientToServerEvents, ServerToClientEvents>,
+    room: RoomState,
+    oldId: string
+  ): void {
+    const newId = socket.id;
+    const { disconnected, ...seat } = room.players[oldId];
+
+    // Rebuilt in place so the player keeps their position in lists and race lanes
+    room.players = Object.fromEntries(
+      Object.entries(room.players).map(([id, p]) =>
+        id === oldId ? [newId, { ...seat, id: newId, socketId: newId }] : [id, p]
+      )
+    );
+    if (room.hostId === oldId) room.hostId = newId;
+    if (room.currentTurnPlayerId === oldId) room.currentTurnPlayerId = newId;
+
+    this.seatTokens.set(newId, this.seatTokens.get(oldId)!);
+    this.seatTokens.delete(oldId);
+    this.socketToRoom.delete(oldId);
+    this.socketToRoom.set(newId, room.code);
+    // Still open if the server hadn't noticed the drop yet, or the tab was duplicated
+    this.io.sockets.sockets.get(oldId)?.disconnect(true);
+
+    socket.join(room.code);
+    this.io.to(room.code).emit('room:state', room);
+    if (disconnected) this.sendSystemMessage(room.code, `${seat.nickname} is back! 🎉`);
+  }
+
+  private sendSystemMessage(code: string, text: string): void {
+    this.io.to(code).emit('chat:message', {
+      id: `sys-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      senderId: 'system',
+      senderName: 'TypeFest',
+      text,
+      timestamp: Date.now(),
+      isSystem: true
+    });
+  }
+
+  private removePlayer(socketId: string, code: string): void {
+    this.socketToRoom.delete(socketId);
+    this.seatTokens.delete(socketId);
+
+    const room = this.rooms.get(code);
     if (!room) return;
 
     const leavingPlayer = room.players[socketId];
@@ -262,35 +307,33 @@ export class RoomManager {
     const remainingHumans = Object.values(room.players).filter((p) => !p.isBot);
 
     if (remainingHumans.length === 0) {
-      // Room empty of human players, clean up
-      const engine = this.engines.get(code);
-      if (engine) engine.stop();
-      this.engines.delete(code);
-      this.rooms.delete(code);
+      this.deleteRoom(code);
       return;
     }
 
-    // If host left, elect new host from humans
+    // If host left, elect new host from remaining humans
     if (room.hostId === socketId) {
-      room.hostId = remainingHumans[0].id;
+      room.hostId = (remainingHumans.find((p) => !p.disconnected) || remainingHumans[0]).id;
       room.players[room.hostId].isHost = true;
       room.players[room.hostId].isReady = true;
     }
 
+    this.engines.get(code)?.handlePlayerGone(socketId);
+
     this.io.to(code).emit('room:player_left', socketId);
     this.io.to(code).emit('room:state', room);
 
-    if (leavingPlayer) {
-      const leaveMsg: ChatMessage = {
-        id: `sys-${Date.now()}`,
-        senderId: 'system',
-        senderName: 'TypeFest',
-        text: `${leavingPlayer.nickname} left the room.`,
-        timestamp: Date.now(),
-        isSystem: true
-      };
-      this.io.to(code).emit('chat:message', leaveMsg);
-    }
+    if (leavingPlayer) this.sendSystemMessage(code, `${leavingPlayer.nickname} left the room.`);
+  }
+
+  private hasConnectedHumans(room: RoomState): boolean {
+    return Object.values(room.players).some((p) => !p.isBot && !p.disconnected);
+  }
+
+  private deleteRoom(code: string): void {
+    this.engines.get(code)?.stop();
+    this.engines.delete(code);
+    this.rooms.delete(code);
   }
 
   public toggleReady(socketId: string): void {
@@ -310,7 +353,7 @@ export class RoomManager {
     const code = this.socketToRoom.get(socketId);
     if (!code) return;
     const room = this.rooms.get(code);
-    if (!room || room.status !== 'lobby') return;
+    if (!room || (room.status !== 'lobby' && room.status !== 'game-over')) return;
     if (room.hostId !== socketId && !room.players[socketId]?.isHost) return;
 
     if (Object.keys(room.players).length >= room.settings.maxPlayers) return;
@@ -555,7 +598,7 @@ export class RoomManager {
     const summaries: PublicRoomSummary[] = [];
 
     this.rooms.forEach((room) => {
-      if (room.settings.isPublic && room.status === 'lobby') {
+      if (room.settings.isPublic && room.status === 'lobby' && this.hasConnectedHumans(room)) {
         const hostPlayer = room.players[room.hostId];
         summaries.push({
           code: room.code,

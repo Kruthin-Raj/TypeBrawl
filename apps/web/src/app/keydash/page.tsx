@@ -8,6 +8,9 @@ import { AvatarConfig, EASY_WORDS, MEDIUM_WORDS, HARD_WORDS, GAMING_WORDS } from
 import { sound } from '@/lib/sound';
 import confetti from 'canvas-confetti';
 import { GameControlsModal } from '@/components/GameControlsModal';
+import { LeaveGameGuard } from '@/components/LeaveGameGuard';
+import { useSoundOn } from '@/lib/useSoundOn';
+import { usePausableStart } from '@/lib/usePausableStart';
 import {
   Zap,
   Flag,
@@ -59,7 +62,7 @@ export default function KeyDashPage() {
   const [gameState, setGameState] = useState<'ready' | 'racing' | 'finished'>('ready');
   const [isPaused, setIsPaused] = useState(false);
   const [isControlsModalOpen, setIsControlsModalOpen] = useState(false);
-  const [soundOn, setSoundOn] = useState(true);
+  const soundOn = useSoundOn();
 
   // Player info
   const [playerAvatar, setPlayerAvatar] = useState<AvatarConfig>({
@@ -80,6 +83,7 @@ export default function KeyDashPage() {
 
   // Metrics
   const [startTime, setStartTime] = useState<number | null>(null);
+  usePausableStart(isPaused, setStartTime);
   const [playerWpm, setPlayerWpm] = useState(0);
   const [playerProgress, setPlayerProgress] = useState(0);
   const [finishRank, setFinishRank] = useState<number>(1);
@@ -100,7 +104,6 @@ export default function KeyDashPage() {
         if (parsed.nickname) setPlayerName(parsed.nickname);
       } catch {}
     }
-    setSoundOn(sound.isEnabled());
   }, []);
 
   // Initialize a new race
@@ -174,6 +177,7 @@ export default function KeyDashPage() {
   // Keyboard shortcut listener (ESC to Pause)
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') {
+      e.preventDefault();
       setIsPaused(!isPaused);
       setIsControlsModalOpen(!isPaused);
     }
@@ -279,7 +283,7 @@ export default function KeyDashPage() {
           </div>
 
           {/* Controls: Difficulty + Sound + Pause + Options + Exit */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border-2 border-slate-900 text-xs font-mono font-bold">
               {(['novice', 'pro', 'master'] as const).map((diff) => (
                 <button
@@ -302,10 +306,8 @@ export default function KeyDashPage() {
 
             {/* Sound Toggle */}
             <button
-              onClick={() => {
-                const next = sound.toggle();
-                setSoundOn(next);
-              }}
+              onMouseDown={(e) => e.preventDefault()} // keep typing focus in the game
+              onClick={() => sound.toggle()}
               title={soundOn ? 'Sound On' : 'Sound Muted'}
               className="p-2 rounded-xl bg-slate-950 border-2 border-slate-900 text-slate-300 hover:text-white shadow-retro-sm transition-all"
             >
@@ -466,7 +468,7 @@ export default function KeyDashPage() {
           {gameState === 'racing' && (
             <div className="w-full flex flex-col items-center">
               {/* Words Queue Preview */}
-              <div className="flex items-center gap-3 overflow-hidden max-w-xl mb-4 font-mono select-none">
+              <div className="flex items-center gap-3 overflow-hidden max-w-full sm:max-w-xl mb-4 font-mono select-none">
                 <span className="text-2xl sm:text-3xl font-black text-amber-300 bg-slate-950 px-4 py-2 rounded-xl border-2 border-amber-400 shadow-retro-sm">
                   {currentTargetWord}
                 </span>
@@ -485,6 +487,10 @@ export default function KeyDashPage() {
                 <input
                   ref={inputRef}
                   type="text"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
                   value={inputVal}
                   onChange={handleInputChange}
                   onKeyDown={handleKeyDown}
@@ -538,6 +544,15 @@ export default function KeyDashPage() {
         onRestart={initRace}
         gameTitle="KeyDash Arcade Racer"
         gameModeBadge="ARCADE RACER"
+      />
+
+      <LeaveGameGuard
+        active={gameState === 'racing'}
+        message="Your current run will be lost if you go to another page."
+        onPrompt={() => setIsPaused(true)}
+        onStay={() => {
+          if (!isControlsModalOpen) setIsPaused(false);
+        }}
       />
     </div>
   );

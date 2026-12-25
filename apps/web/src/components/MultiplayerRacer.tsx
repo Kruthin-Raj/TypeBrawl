@@ -10,6 +10,8 @@ import { Flame, Trophy, Zap, Flag, Gauge } from 'lucide-react';
 interface MultiplayerRacerProps {
   paragraph: string;
   status: RoomStatus;
+  round: number;
+  totalRounds: number;
   roundStartTime: number;
   players: Record<string, Player>;
   myId: string;
@@ -20,6 +22,8 @@ interface MultiplayerRacerProps {
 export const MultiplayerRacer: React.FC<MultiplayerRacerProps> = ({
   paragraph,
   status,
+  round,
+  totalRounds,
   roundStartTime,
   players,
   myId,
@@ -42,13 +46,20 @@ export const MultiplayerRacer: React.FC<MultiplayerRacerProps> = ({
 
   // Reset state when new paragraph / round begins
   useEffect(() => {
-    setCurrentWordIdx(0);
+    if (status === 'round-end') return; // keep the player's result on screen between races
+
+    // The server has 0 progress for a new race, or how far we got if the page was refreshed
+    const saved = status === 'in-game' ? players[myId] : undefined;
+    const wordsDone = Math.round(((saved?.progressPercent || 0) / 100) * wordsList.length);
+    const lettersDone = wordsList.slice(0, wordsDone).reduce((sum, w) => sum + w.length + 1, 0);
+
+    setCurrentWordIdx(wordsDone);
     setCurrentInput('');
     setStreak(0);
     setNitroActive(false);
-    setCorrectLetters(0);
-    setTotalLettersTyped(0);
-    setIsFinished(false);
+    setCorrectLetters(lettersDone);
+    setTotalLettersTyped(Math.round((lettersDone * 100) / (saved?.accuracy || 100)));
+    setIsFinished(wordsDone > 0 && wordsDone >= wordsList.length);
 
     if (status === 'in-game') {
       setTimeout(() => inputRef.current?.focus(), 80);
@@ -74,62 +85,70 @@ export const MultiplayerRacer: React.FC<MultiplayerRacerProps> = ({
   }, [currentWordIdx, wordsList.length]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (status !== 'in-game' || isFinished) return;
-
     if (e.key === ' ') {
       e.preventDefault();
-      const targetWord = wordsList[currentWordIdx];
-      if (!targetWord) return;
+      submitWord(currentInput);
+    }
+  };
 
-      const cleanInput = currentInput.trim();
-      const isWordMatch = cleanInput.toLowerCase() === targetWord.toLowerCase();
+  const submitWord = (typed: string) => {
+    if (status !== 'in-game' || isFinished) return;
 
-      if (isWordMatch) {
-        sound.playCorrect();
-        const nextIdx = currentWordIdx + 1;
-        setCurrentWordIdx(nextIdx);
-        setCurrentInput('');
+    const targetWord = wordsList[currentWordIdx];
+    if (!targetWord) return;
 
-        const newStreak = streak + 1;
-        setStreak(newStreak);
-        if (newStreak >= 4 && !nitroActive) {
-          setNitroActive(true);
-        }
+    const cleanInput = typed.trim();
+    const isWordMatch = cleanInput.toLowerCase() === targetWord.toLowerCase();
 
-        const newCorrectLetters = correctLetters + targetWord.length + 1;
-        const newTotalLetters = totalLettersTyped + cleanInput.length + 1;
-        setCorrectLetters(newCorrectLetters);
-        setTotalLettersTyped(newTotalLetters);
+    if (isWordMatch) {
+      sound.playCorrect();
+      const nextIdx = currentWordIdx + 1;
+      setCurrentWordIdx(nextIdx);
+      setCurrentInput('');
 
-        const newProg = Math.min(100, Math.round((nextIdx / wordsList.length) * 100));
-        const newAcc = Math.min(100, Math.round((newCorrectLetters / newTotalLetters) * 100));
-        const elapsedMin = roundStartTime ? Math.max(0.05, (Date.now() - roundStartTime) / 60000) : 0.1;
-        const newWpm = Math.round(nextIdx / elapsedMin);
-
-        onProgress({
-          progressPercent: newProg,
-          wpm: newWpm,
-          accuracy: newAcc
-        });
-
-        // Finish line crossed!
-        if (nextIdx >= wordsList.length) {
-          setIsFinished(true);
-          confetti({ particleCount: 100, spread: 80, origin: { y: 0.6 } });
-        }
-      } else {
-        sound.playError();
-        setStreak(0);
-        setNitroActive(false);
-        setTotalLettersTyped((t) => t + cleanInput.length);
+      const newStreak = streak + 1;
+      setStreak(newStreak);
+      if (newStreak >= 4 && !nitroActive) {
+        setNitroActive(true);
       }
+
+      const newCorrectLetters = correctLetters + targetWord.length + 1;
+      const newTotalLetters = totalLettersTyped + cleanInput.length + 1;
+      setCorrectLetters(newCorrectLetters);
+      setTotalLettersTyped(newTotalLetters);
+
+      const newProg = Math.min(100, Math.round((nextIdx / wordsList.length) * 100));
+      const newAcc = Math.min(100, Math.round((newCorrectLetters / newTotalLetters) * 100));
+      const elapsedMin = roundStartTime ? Math.max(0.05, (Date.now() - roundStartTime) / 60000) : 0.1;
+      const newWpm = Math.round(nextIdx / elapsedMin);
+
+      onProgress({
+        progressPercent: newProg,
+        wpm: newWpm,
+        accuracy: newAcc
+      });
+
+      // Finish line crossed!
+      if (nextIdx >= wordsList.length) {
+        setIsFinished(true);
+        confetti({ particleCount: 100, spread: 80, origin: { y: 0.6 } });
+      }
+    } else {
+      sound.playError();
+      setStreak(0);
+      setNitroActive(false);
+      setTotalLettersTyped((t) => t + cleanInput.length);
     }
   };
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (status !== 'in-game' || isFinished) return;
     const val = e.target.value;
-    if (val.includes(' ')) return; // Handled in onKeyDown
+    if (val.includes(' ')) {
+      // Phone keyboards don't report Space in onKeyDown
+      submitWord(val);
+      return;
+    }
 
     sound.playKeyClick();
     setCurrentInput(val);
@@ -173,6 +192,9 @@ export const MultiplayerRacer: React.FC<MultiplayerRacerProps> = ({
             <span>KEYDASH MULTIPLAYER SPEEDWAY CIRCUIT</span>
           </div>
           <div className="flex items-center gap-2">
+            <span className="px-2.5 py-0.5 rounded bg-slate-900 text-white border border-slate-700 whitespace-nowrap">
+              RACE {Math.max(1, round)} / {totalRounds}
+            </span>
             <span className="px-2.5 py-0.5 rounded bg-amber-400/20 text-amber-300 border border-amber-400/40 uppercase">
               DIFF: {difficulty}
             </span>
@@ -226,7 +248,7 @@ export const MultiplayerRacer: React.FC<MultiplayerRacerProps> = ({
                               : 'bg-amber-700 text-white border-black'
                           }`}
                         >
-                          {p.finishRank === 1 ? '👑 1ST' : p.finishRank === 2 ? '🥈 2ND' : `${p.finishRank}RD`}
+                          {p.finishRank === 1 ? '👑 1ST' : p.finishRank === 2 ? '🥈 2ND' : p.finishRank === 3 ? '🥉 3RD' : `${p.finishRank}TH`}
                         </span>
                       ) : (
                         isLeader && (
@@ -237,7 +259,7 @@ export const MultiplayerRacer: React.FC<MultiplayerRacerProps> = ({
                       )}
                     </div>
                     <span className="text-[10px] font-mono font-bold text-amber-300">
-                      {p.wpm || 0} WPM • {p.accuracy || 100}% ACC
+                      {p.disconnected ? 'RECONNECTING...' : `${p.wpm || 0} WPM • ${p.accuracy ?? 100}% ACC`}
                     </span>
                   </div>
                 </div>
@@ -349,6 +371,10 @@ export const MultiplayerRacer: React.FC<MultiplayerRacerProps> = ({
           <input
             ref={inputRef}
             type="text"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
             value={currentInput}
             onChange={handleInputChange}
             onKeyDown={handleKeyDown}

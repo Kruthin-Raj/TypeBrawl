@@ -2,18 +2,26 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { Volume2, VolumeX, Keyboard, Users, Swords, Gamepad2 } from 'lucide-react';
+import { Volume2, VolumeX, Keyboard, Users, Swords, Menu, X } from 'lucide-react';
 import { sound } from '@/lib/sound';
+import { useSoundOn } from '@/lib/useSoundOn';
 import { Avatar } from './Avatar';
 import { AvatarConfig } from '@typefest/shared';
 
+const PHONE_LINKS = [
+  { href: '/play', label: '⚔️ Arena' },
+  { href: '/keydash', label: '🏎️ Racer' },
+  { href: '/chase', label: '🚨 Chase' },
+  { href: '/shooter', label: '🚀 Shooter' },
+  { href: '/practice', label: '⌨️ Practice' }
+];
+
 export const Navbar: React.FC = () => {
-  const [soundOn, setSoundOn] = useState(true);
+  const soundOn = useSoundOn();
+  const [menuOpen, setMenuOpen] = useState(false);
   const [user, setUser] = useState<{ nickname: string; avatar: AvatarConfig } | null>(null);
 
   useEffect(() => {
-    setSoundOn(sound.isEnabled());
-
     const saved = localStorage.getItem('typefest_guest_user');
     if (saved) {
       try {
@@ -21,11 +29,6 @@ export const Navbar: React.FC = () => {
       } catch {}
     }
   }, []);
-
-  const toggleSound = () => {
-    const next = sound.toggle();
-    setSoundOn(next);
-  };
 
   return (
     <nav className="w-full bg-retro-dark border-b-2 border-slate-900 px-4 py-3 sticky top-0 z-40 shadow-retro-sm">
@@ -54,7 +57,7 @@ export const Navbar: React.FC = () => {
         <div className="flex items-center gap-2 sm:gap-2.5">
           <Link
             href="/play"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs sm:text-sm font-mono font-black border-2 border-black active:translate-x-[2px] active:translate-y-[2px] shadow-retro-sm transition-all"
+            className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs sm:text-sm font-mono font-black border-2 border-black active:translate-x-[2px] active:translate-y-[2px] shadow-retro-sm transition-all"
           >
             <Users className="w-4 h-4" />
             <span>Arena</span>
@@ -76,14 +79,14 @@ export const Navbar: React.FC = () => {
 
           <Link
             href="/keydash"
-            className="hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-300 text-xs font-mono font-bold border-2 border-slate-900 hover:border-amber-500/50 shadow-retro-sm transition-all"
+            className="hidden md:flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-300 text-xs font-mono font-bold border-2 border-slate-900 hover:border-amber-500/50 shadow-retro-sm transition-all"
           >
             <span>🏎️ Racer</span>
           </Link>
 
           <Link
             href="/practice"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs sm:text-sm font-mono font-bold border-2 border-slate-800 hover:border-slate-700 active:translate-x-[1px] active:translate-y-[1px] shadow-retro-sm transition-all"
+            className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs sm:text-sm font-mono font-bold border-2 border-slate-800 hover:border-slate-700 active:translate-x-[1px] active:translate-y-[1px] shadow-retro-sm transition-all"
           >
             <Keyboard className="w-4 h-4 text-amber-400" />
             <span>Practice</span>
@@ -91,11 +94,21 @@ export const Navbar: React.FC = () => {
 
           {/* Sound Toggle */}
           <button
-            onClick={toggleSound}
+            onMouseDown={(e) => e.preventDefault()} // keep typing focus in the game
+            onClick={() => sound.toggle()}
             title={soundOn ? 'SFX Enabled' : 'SFX Muted'}
             className="p-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 border-2 border-slate-800 active:translate-x-[1px] active:translate-y-[1px] shadow-retro-sm transition-all"
           >
             {soundOn ? <Volume2 className="w-4 h-4 text-amber-400" /> : <VolumeX className="w-4 h-4 text-slate-500" />}
+          </button>
+
+          <button
+            onClick={() => setMenuOpen(!menuOpen)}
+            aria-expanded={menuOpen}
+            aria-label="Games menu"
+            className="md:hidden p-2 rounded-xl bg-amber-400 text-slate-950 border-2 border-black shadow-retro-sm"
+          >
+            {menuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
 
           {/* User mini badge */}
@@ -115,6 +128,21 @@ export const Navbar: React.FC = () => {
           )}
         </div>
       </div>
+
+      {menuOpen && (
+        <div className="md:hidden grid grid-cols-2 gap-2 pt-3">
+          {PHONE_LINKS.map((link) => (
+            <Link
+              key={link.href}
+              href={link.href}
+              onClick={() => setMenuOpen(false)}
+              className="px-3 py-2.5 rounded-xl bg-slate-900 text-slate-200 text-xs font-mono font-bold border-2 border-slate-800"
+            >
+              {link.label}
+            </Link>
+          ))}
+        </div>
+      )}
     </nav>
   );
 };

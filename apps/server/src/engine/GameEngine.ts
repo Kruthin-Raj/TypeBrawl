@@ -8,6 +8,9 @@ import {
 } from '@typefest/shared';
 import { WordSelector } from '../words/WordSelector.js';
 
+const placeLabel = (rank: number): string =>
+  rank === 1 ? '1st Place 👑' : `${rank}${rank === 2 ? 'nd' : rank === 3 ? 'rd' : 'th'} Place`;
+
 export class GameEngine {
   private io: Server<ClientToServerEvents, ServerToClientEvents>;
   private room: RoomState;
@@ -15,6 +18,7 @@ export class GameEngine {
   private timerHandle: NodeJS.Timeout | null = null;
   private countdownHandle: NodeJS.Timeout | null = null;
   private roundEndHandle: NodeJS.Timeout | null = null;
+  private endRoundHandle: NodeJS.Timeout | null = null;
   private botTimeouts: NodeJS.Timeout[] = [];
   private onGameOverCallback: (room: RoomState) => void;
 
@@ -31,20 +35,7 @@ export class GameEngine {
   public startGame(): void {
     if (this.room.status === 'countdown') return;
 
-    if (this.timerHandle) {
-      clearTimeout(this.timerHandle);
-      this.timerHandle = null;
-    }
-    if (this.countdownHandle) {
-      clearInterval(this.countdownHandle);
-      this.countdownHandle = null;
-    }
-    if (this.roundEndHandle) {
-      clearTimeout(this.roundEndHandle);
-      this.roundEndHandle = null;
-    }
-    this.botTimeouts.forEach(clearTimeout);
-    this.botTimeouts = [];
+    this.stop();
 
     this.room.status = 'countdown';
     this.room.currentRound = 0;
@@ -97,7 +88,7 @@ export class GameEngine {
 
     if (
       this.room.currentRound > this.room.settings.rounds ||
-      (isEliminationMode && activePlayers.length <= 1 && Object.keys(this.room.players).length > 1)
+      (isEliminationMode && activePlayers.length <= 1)
     ) {
       this.finishGame();
       return;
@@ -126,11 +117,7 @@ export class GameEngine {
 
     // Handle Turn for Bomb Pass mode
     if (this.room.settings.mode === 'bomb-pass') {
-      const candidates = activePlayers;
-      if (candidates.length > 0) {
-        const turnIndex = Math.floor(Math.random() * candidates.length);
-        this.room.currentTurnPlayerId = candidates[turnIndex].id;
-      }
+      this.room.currentTurnPlayerId = this.pickBombHolder()?.id;
     } else {
       this.room.currentTurnPlayerId = undefined;
     }
@@ -184,13 +171,7 @@ export class GameEngine {
         if (this.room.currentTurnPlayerId) {
           const currentBot = this.room.players[this.room.currentTurnPlayerId];
           if (currentBot && currentBot.isBot) {
-            const delay = Math.max(1300, 1500 + Math.random() * 1500);
-            const t = setTimeout(() => {
-              if (this.room.status === 'in-game' && this.room.currentTurnPlayerId === currentBot.id) {
-                this.handleSubmit(currentBot.id, this.room.currentWord);
-              }
-            }, delay);
-            this.botTimeouts.push(t);
+            this.scheduleBotPass(currentBot);
           }
         }
       } else if (this.room.settings.mode === 'keydash-race') {
@@ -243,7 +224,7 @@ export class GameEngine {
                 id: `sys-${Date.now()}-${bot.id}`,
                 senderId: 'system',
                 senderName: 'KEYDASH SPEEDWAY',
-                text: `🏁 ${bot.nickname} crossed the finish line in ${bot.finishRank === 1 ? '1st Place 👑' : `${bot.finishRank}th Place`} (${wpm} WPM)!`,
+                text: `🏁 ${bot.nickname} crossed the finish line in ${placeLabel(bot.finishRank)} (${wpm} WPM)!`,
                 timestamp: Date.now(),
                 isSystem: true
               });
@@ -254,13 +235,9 @@ export class GameEngine {
             this.broadcastState();
           }
 
-          const pending = Object.values(this.room.players).filter(
-            (p) => p.lives > 0 && p.status === 'typing'
-          );
-          if (pending.length === 0) {
+          if (!this.isAnyoneTyping()) {
             clearInterval(raceInterval);
-            if (this.timerHandle) clearTimeout(this.timerHandle);
-            setTimeout(() => this.endRound(), 1000);
+            this.scheduleEndRound(1000);
           }
         }, 250);
 
@@ -311,17 +288,13 @@ export class GameEngine {
         id: `sys-${Date.now()}-${player.id}`,
         senderId: 'system',
         senderName: 'KEYDASH SPEEDWAY',
-        text: `🏁 ${player.nickname} crossed the finish line in ${player.finishRank === 1 ? '1st Place 👑' : `${player.finishRank}th Place`} with ${player.wpm} WPM & ${player.accuracy}% accuracy!`,
+        text: `🏁 ${player.nickname} crossed the finish line in ${placeLabel(player.finishRank)} with ${player.wpm} WPM & ${player.accuracy}% accuracy!`,
         timestamp: Date.now(),
         isSystem: true
       });
 
-      const pending = Object.values(this.room.players).filter(
-        (p) => p.lives > 0 && p.status === 'typing'
-      );
-      if (pending.length === 0) {
-        if (this.timerHandle) clearTimeout(this.timerHandle);
-        setTimeout(() => this.endRound(), 1000);
+      if (!this.isAnyoneTyping()) {
+        this.scheduleEndRound(1000);
       }
     }
 
@@ -381,13 +354,7 @@ export class GameEngine {
 
     // In Bomb Pass mode, pass the bomb to another living player!
     if (this.room.settings.mode === 'bomb-pass') {
-      const activeLivingOthers = Object.values(this.room.players).filter(
-        (p) => p.lives > 0 && p.id !== playerId
-      );
-
-      const nextTarget = activeLivingOthers.length > 0
-        ? activeLivingOthers[Math.floor(Math.random() * activeLivingOthers.length)]
-        : player;
+      const nextTarget = this.pickBombHolder(playerId) || player;
 
       this.room.currentTurnPlayerId = nextTarget.id;
       this.room.currentWord = WordSelector.getRandomWord(this.room.settings.difficulty, this.usedWords);
@@ -407,35 +374,82 @@ export class GameEngine {
 
       this.broadcastState();
 
-      // Clear previous bot timeouts and schedule if next recipient is a bot
-      this.botTimeouts.forEach(clearTimeout);
-      this.botTimeouts = [];
-
-      if (nextTarget.isBot) {
-        const delay = Math.max(1300, 1500 + Math.random() * 1600);
-        const t = setTimeout(() => {
-          if (this.room.status === 'in-game' && this.room.currentTurnPlayerId === nextTarget.id) {
-            this.handleSubmit(nextTarget.id, this.room.currentWord);
-          }
-        }, delay);
-        this.botTimeouts.push(t);
-      }
+      this.scheduleBotPass(nextTarget);
 
       return { correct: true, scoreDelta, message: `Passed to ${nextTarget.nickname}!` };
     } else {
-      const activePending = Object.values(this.room.players).filter(
-        (p) => p.lives > 0 && p.status === 'typing'
-      );
-      if (activePending.length === 0) {
-        if (this.timerHandle) clearTimeout(this.timerHandle);
-        setTimeout(() => this.endRound(), 500);
+      if (!this.isAnyoneTyping()) {
+        this.scheduleEndRound(500);
       }
       return { correct: true, scoreDelta };
     }
   }
 
+  // Someone random to hold the bomb, skipping dropped connections when anyone else is alive
+  private pickBombHolder(exceptId?: string): Player | undefined {
+    const living = Object.values(this.room.players).filter((p) => p.lives > 0 && p.id !== exceptId);
+    const connected = living.filter((p) => !p.disconnected);
+    const candidates = connected.length > 0 ? connected : living;
+    return candidates[Math.floor(Math.random() * candidates.length)];
+  }
+
+  // Whether the round is still waiting on a player. Dropped players only hold it up when
+  // no other human is there to be kept waiting.
+  private isAnyoneTyping(): boolean {
+    const players = Object.values(this.room.players);
+    const humansWaiting = players.some((p) => !p.isBot && !p.disconnected);
+    return players.some((p) => p.lives > 0 && p.status === 'typing' && !(p.disconnected && humansWaiting));
+  }
+
+  // Keeps the round from stalling on someone who left or lost connection
+  public handlePlayerGone(playerId: string): void {
+    if (this.room.status !== 'in-game') return;
+
+    const living = Object.values(this.room.players).filter((p) => p.lives > 0);
+
+    if (this.room.settings.mode === 'bomb-pass') {
+      if (living.length <= 1) {
+        this.finishGame();
+      } else if (this.room.currentTurnPlayerId === playerId) {
+        const nextTarget = this.pickBombHolder(playerId) || living[0];
+        this.room.currentTurnPlayerId = nextTarget.id;
+        this.room.currentWord = WordSelector.getRandomWord(this.room.settings.difficulty, this.usedWords);
+        nextTarget.status = 'typing';
+        this.scheduleBotPass(nextTarget);
+      }
+      return;
+    }
+
+    if (!this.isAnyoneTyping()) {
+      this.scheduleEndRound(500);
+    }
+  }
+
+  // If the bomb is now held by a bot, simulate it typing the word to pass it on
+  private scheduleBotPass(holder: Player): void {
+    this.botTimeouts.forEach(clearTimeout);
+    this.botTimeouts = [];
+    if (!holder.isBot) return;
+
+    const t = setTimeout(() => {
+      if (this.room.status === 'in-game' && this.room.currentTurnPlayerId === holder.id) {
+        this.handleSubmit(holder.id, this.room.currentWord);
+      }
+    }, 1500 + Math.random() * 1500);
+    this.botTimeouts.push(t);
+  }
+
+  // Ends the round after a short pause. Tracked so it fires once, and never after stop().
+  private scheduleEndRound(delayMs: number): void {
+    if (this.endRoundHandle) return;
+    if (this.timerHandle) clearTimeout(this.timerHandle);
+    this.endRoundHandle = setTimeout(() => this.endRound(), delayMs);
+  }
+
   private endRound(): void {
     if (this.timerHandle) clearTimeout(this.timerHandle);
+    if (this.endRoundHandle) clearTimeout(this.endRoundHandle);
+    this.endRoundHandle = null;
     this.botTimeouts.forEach(clearTimeout);
     this.botTimeouts = [];
 
@@ -535,20 +549,7 @@ export class GameEngine {
   }
 
   private finishGame(): void {
-    if (this.timerHandle) {
-      clearTimeout(this.timerHandle);
-      this.timerHandle = null;
-    }
-    if (this.countdownHandle) {
-      clearInterval(this.countdownHandle);
-      this.countdownHandle = null;
-    }
-    if (this.roundEndHandle) {
-      clearTimeout(this.roundEndHandle);
-      this.roundEndHandle = null;
-    }
-    this.botTimeouts.forEach(clearTimeout);
-    this.botTimeouts = [];
+    this.stop();
 
     this.room.status = 'game-over';
 
@@ -597,6 +598,10 @@ export class GameEngine {
     if (this.roundEndHandle) {
       clearTimeout(this.roundEndHandle);
       this.roundEndHandle = null;
+    }
+    if (this.endRoundHandle) {
+      clearTimeout(this.endRoundHandle);
+      this.endRoundHandle = null;
     }
     this.botTimeouts.forEach(clearTimeout);
     this.botTimeouts = [];

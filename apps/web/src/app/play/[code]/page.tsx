@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { Navbar } from '@/components/Navbar';
@@ -11,8 +11,10 @@ import { PartyChat } from '@/components/PartyChat';
 import { PodiumModal } from '@/components/PodiumModal';
 import { BombExplosionOverlay } from '@/components/BombExplosionOverlay';
 import { Avatar } from '@/components/Avatar';
+import { LeaveGameGuard } from '@/components/LeaveGameGuard';
 import { getSocket } from '@/lib/socket';
 import { sound } from '@/lib/sound';
+import { getSessionId } from '@/lib/session';
 import {
   RoomState,
   ChatMessage,
@@ -82,6 +84,11 @@ export default function PlayRoomPage() {
   const [room, setRoom] = useState<RoomState | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [myId, setMyId] = useState<string>(() => (typeof window !== 'undefined' ? getSocket().id || '' : ''));
+  const [joinError, setJoinError] = useState<string | null>(null);
+  const [passwordRejected, setPasswordRejected] = useState(false);
+  const [connectionLost, setConnectionLost] = useState(false);
+  const passwordRef = useRef<string | undefined>(undefined);
+  const joinRef = useRef<() => void>(() => {});
   const [copiedLink, setCopiedLink] = useState(false);
   const [countdownVal, setCountdownVal] = useState<number | null>(null);
   const [explosionData, setExplosionData] = useState<{ explodedPlayerName?: string; explodedPlayerId?: string } | null>(null);
@@ -102,22 +109,44 @@ export default function PlayRoomPage() {
 
     if (socket.id) setMyId(socket.id);
 
-    socket.emit(
-      'room:join',
-      {
-        roomCode,
-        player: guestUser
-      },
-      (res) => {
-        if (!res.success) {
-          alert(res.error || 'Failed to join room');
-          router.push('/');
+    const joinRoom = () => {
+      socket.emit('room:join', { roomCode, password: passwordRef.current, player: guestUser, sessionId: getSessionId() }, (res) => {
+        if (res.success) {
+          setJoinError(null);
+        } else {
+          setRoom(null);
+          setJoinError(res.error || 'Failed to join room');
+          setPasswordRejected(!!passwordRef.current);
         }
+      });
+    };
+    joinRef.current = joinRoom;
+
+    // Also runs after a dropped connection comes back, to get back into the room
+    const handleConnect = () => {
+      setConnectionLost(false);
+      joinRoom();
+    };
+    const handleConnectionLost = () => setConnectionLost(true);
+    const handleDisconnect = (reason: string) => {
+      if (reason !== 'io server disconnect') {
+        handleConnectionLost();
+        return;
       }
-    );
+      // Our seat was taken over by another tab. Stop here, or the two tabs would fight over it.
+      socket.off('connect', handleConnect);
+      setRoom(null);
+      setJoinError('This game is now open in another tab.');
+    };
+
+    socket.on('connect', handleConnect);
+    socket.on('disconnect', handleDisconnect);
+    socket.on('connect_error', handleConnectionLost);
+    if (socket.connected) joinRoom();
 
     socket.on('room:state', (newState) => {
       setRoom(newState);
+      passwordRef.current = newState.settings.password;
       if (socket.id) setMyId(socket.id);
       if (newState.status === 'round-end' && newState.settings.mode === 'bomb-pass' && newState.currentTurnPlayerId) {
         setExplosionData((prev) => prev || {
@@ -158,6 +187,9 @@ export default function PlayRoomPage() {
 
     return () => {
       socket.emit('room:leave');
+      socket.off('connect', handleConnect);
+      socket.off('disconnect', handleDisconnect);
+      socket.off('connect_error', handleConnectionLost);
       socket.off('room:state');
       socket.off('chat:message');
       socket.off('game:countdown');
@@ -165,7 +197,7 @@ export default function PlayRoomPage() {
       socket.off('game:word_solved');
       socket.off('game:round_end');
     };
-  }, [roomCode, router]);
+  }, [roomCode]);
 
   const handleExitRoom = () => {
     const socket = getSocket();
@@ -211,12 +243,79 @@ export default function PlayRoomPage() {
     });
   };
 
+  if (!room && joinError) {
+    const needsPassword = /password/i.test(joinError);
+
+    return (
+      <div className="min-h-screen bg-retro-dark text-white flex flex-col items-center justify-center p-4 font-mono">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            passwordRef.current = String(new FormData(e.currentTarget).get('password') || '');
+            joinRef.current();
+          }}
+          className="bg-retro-card border-4 border-slate-900 rounded-2xl p-6 max-w-sm w-full text-center shadow-retro"
+        >
+          <h2 className="text-xl font-black text-amber-300 uppercase tracking-wider mb-2">ROOM {roomCode}</h2>
+          <p role="alert" className="text-xs text-slate-300 mb-4">
+            {!needsPassword
+              ? joinError === 'Room does not exist'
+                ? 'This room does not exist. It may have closed, or the code may be wrong.'
+                : joinError
+              : passwordRejected
+              ? 'That password is not right. Try again.'
+              : 'This room is private. Enter its password to join.'}
+          </p>
+          {needsPassword && (
+            <input
+              name="password"
+              type="password"
+              autoFocus
+              required
+              aria-label="Room password"
+              className="w-full mb-4 bg-slate-950 border-2 border-slate-900 focus:border-amber-400 rounded-xl px-3 py-2.5 text-center text-white focus:outline-none"
+            />
+          )}
+          <div className="flex gap-2.5">
+            <Link
+              href="/"
+              className="flex-1 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 font-bold text-xs border border-slate-700"
+            >
+              Main Menu
+            </Link>
+            {needsPassword ? (
+              <button
+                type="submit"
+                className="flex-1 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs uppercase border-2 border-black shadow-retro-sm"
+              >
+                Join
+              </button>
+            ) : (
+              <Link
+                href="/play"
+                className="flex-1 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs uppercase border-2 border-black shadow-retro-sm"
+              >
+                Find a Room
+              </Link>
+            )}
+          </div>
+        </form>
+      </div>
+    );
+  }
+
   if (!room) {
     return (
       <div className="min-h-screen bg-retro-dark text-white flex flex-col items-center justify-center font-mono">
         <h2 className="text-xl font-black text-amber-400 animate-pulse">
           INITIALIZING ARENA CONNECTION [{roomCode}]...
         </h2>
+        {connectionLost && (
+          <p role="alert" className="mt-3 text-xs text-slate-300 text-center">
+            Can&apos;t reach the game server yet. Still trying...{' '}
+            <Link href="/" className="text-amber-400 underline">Main Menu</Link>
+          </p>
+        )}
       </div>
     );
   }
@@ -235,6 +334,17 @@ export default function PlayRoomPage() {
   return (
     <div className="min-h-screen bg-retro-dark text-slate-100 flex flex-col select-none">
       <Navbar />
+
+      <LeaveGameGuard
+        active={room.status !== 'game-over'}
+        message="You will drop out of this room, and the match will carry on without you."
+      />
+
+      {connectionLost && (
+        <div role="alert" className="bg-rose-950 border-b-2 border-rose-500 text-rose-200 text-center text-xs font-mono font-bold py-2">
+          Connection lost. Reconnecting you to the room...
+        </div>
+      )}
 
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 flex flex-col gap-4">
         {/* Room Header bar */}
@@ -256,7 +366,7 @@ export default function PlayRoomPage() {
             </button>
           </div>
 
-          <div className="flex items-center gap-2.5 text-xs font-mono font-bold text-slate-300">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs font-mono font-bold text-slate-300">
             <span className={`flex items-center gap-1.5 bg-slate-950 px-3 py-1.5 rounded-lg border border-slate-800 ${modeMeta.color}`}>
               <span>{modeMeta.icon}</span>
               <span>{modeMeta.tag}</span>
@@ -266,7 +376,7 @@ export default function PlayRoomPage() {
                 <span className="animate-pulse">💣</span>
                 <span>HIDDEN FUSE</span>
               </span>
-            ) : (
+            ) : room.settings.mode === 'keydash-race' ? null : (
               <span className="flex items-center gap-1 bg-slate-950 px-2.5 py-1.5 rounded-lg border border-slate-800">
                 <Timer className="w-3.5 h-3.5 text-amber-400" />
                 {room.settings.timerSec}s
@@ -274,6 +384,10 @@ export default function PlayRoomPage() {
             )}
             <span className="bg-slate-950 px-2.5 py-1.5 rounded-lg border border-slate-800 uppercase">
               {room.settings.difficulty}
+            </span>
+            <span className="bg-slate-950 px-2.5 py-1.5 rounded-lg border border-slate-800 uppercase whitespace-nowrap">
+              {room.settings.rounds} {room.settings.mode === 'keydash-race' ? 'race' : 'round'}
+              {room.settings.rounds === 1 ? '' : 's'}
             </span>
 
             {/* Leave Room Button */}
@@ -417,7 +531,7 @@ export default function PlayRoomPage() {
                               : 'bg-slate-800/60 text-slate-400 border border-slate-700/50'
                           }`}
                         >
-                          {isRoomHost ? 'READY (HOST)' : p.isReady || p.isBot ? 'READY' : 'WAITING'}
+                          {p.disconnected ? 'RECONNECTING...' : isRoomHost ? 'READY (HOST)' : p.isReady || p.isBot ? 'READY' : 'WAITING'}
                         </div>
                       </div>
                     </div>
@@ -517,6 +631,8 @@ export default function PlayRoomPage() {
                   <MultiplayerRacer
                     paragraph={room.currentWord}
                     status={room.status}
+                    round={room.currentRound}
+                    totalRounds={room.settings.rounds}
                     roundStartTime={room.roundStartTime}
                     players={room.players}
                     myId={currentSocketId}

@@ -43,14 +43,20 @@ async function testLobbyBotsAndStart() {
   }
   console.log('✓ Verified: Room initially has 0 bots.');
 
-  // 2. Try to start game with 1 player alone
+  // 2. Starting alone adds one AI opponent so the match can run
   console.log('Attempting to start game alone with 1 player...');
   socket.emit('room:start');
   await new Promise((r) => setTimeout(r, 500));
-  if (currentState.status !== 'lobby') {
-    throw new Error(`Game should NOT start with only 1 player alone! Current status: ${currentState.status}`);
+  const soloBots = Object.values(currentState.players).filter((p) => p.isBot);
+  if (currentState.status !== 'countdown' || soloBots.length !== 1) {
+    throw new Error(`Expected a countdown against 1 bot, got ${currentState.status} with ${soloBots.length} bots`);
   }
-  console.log('✓ Verified: Game does not start when player is alone in lobby.');
+  console.log('✓ Verified: Starting alone adds 1 bot opponent.');
+
+  // Back to an empty lobby for the add/remove checks
+  socket.emit('room:return_to_lobby');
+  socket.emit('room:remove_bot');
+  await new Promise((r) => setTimeout(r, 300));
 
   // 3. Add Bot 1
   console.log('Emitting room:add_bot...');

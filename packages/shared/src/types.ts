@@ -20,6 +20,7 @@ export interface Player {
   isHost: boolean;
   isReady: boolean;
   isBot?: boolean;
+  disconnected?: boolean; // connection dropped; seat is held for a short while
   progressPercent?: number;
   wpm?: number;
   accuracy?: number;
@@ -107,8 +108,8 @@ export interface PracticeLesson {
 
 // Client-to-Server Socket Events
 export interface ClientToServerEvents {
-  'room:create': (payload: { settings: Omit<RoomSettings, 'roomCode'> & { withBots?: boolean }; player: { nickname: string; avatar: AvatarConfig } }, callback: (res: { success: boolean; roomCode?: string; error?: string }) => void) => void;
-  'room:join': (payload: { roomCode: string; password?: string; player: { nickname: string; avatar: AvatarConfig } }, callback: (res: { success: boolean; error?: string }) => void) => void;
+  'room:create': (payload: { settings: Omit<RoomSettings, 'roomCode'> & { withBots?: boolean }; player: { nickname: string; avatar: AvatarConfig }; sessionId?: string }, callback: (res: { success: boolean; roomCode?: string; error?: string }) => void) => void;
+  'room:join': (payload: { roomCode: string; password?: string; player: { nickname: string; avatar: AvatarConfig }; sessionId?: string }, callback: (res: { success: boolean; error?: string }) => void) => void;
   'room:leave': () => void;
   'room:add_bot': () => void;
   'room:remove_bot': () => void;
